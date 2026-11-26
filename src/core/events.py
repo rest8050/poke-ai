@@ -436,6 +436,7 @@ class RevealTracker:
         prev = self.hp_seen[side].get(sp)
         if side == "opp" and mon is not None and prev is not None and abs(mon.current_hp_fraction - prev) > 0.005                 and "regenerator" in _abilities(mon) and not mon.ability and not self.ability["opp"].get(sp):
             self.ability["opp"][sp] = "regenerator"                    # 나갔다 들어왔더니 HP가 회복돼 있음 (Foul Play와 같은 규칙)
+            mon.ability = "regenerator"                                # poke-env의 switch_out이 다음 교체부터 1/3 회복을 넣게 (Foul Play protocol.py도 pkmn.ability를 정함)
         self.entry[side][sp] = battle.turn
         self.used[side][sp] = set()
         self.synth[side].clear()

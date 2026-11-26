@@ -567,7 +567,8 @@ FIELD_DIM = EXT_START + 2 * SIDE_EXT
 # 저장된 관측값의 뜻이 바뀔 때마다 올릴 것 (칸 수가 같아도). build_fp_dataset.py가 npz에 enc_version으로 저장하고 train_fp_distill.py가 섞인 버전을 거부함.
 # 0 = 표시 없는 옛 파일, 1 = 도구 배율(구애/생명의구슬/조끼/휘석)을 능력치에 미리 곱하지 않음 (2026-11-16)
 # 2 = 메가자리를 메가진화로 표시하던 것 수정, 기술 수치의 선공권 칸 비움, events.py의 스피드 구간/피해 잔차가 내 쪽 실제 능력치·도구 기준 (2026-11-17)
-ENC_VERSION = 2
+# 3 = 재생력을 추론하면 poke-env mon.ability도 정해서 벤치 상대가 교체될 때 1/3 회복 (Foul Play와 같음, 2026-11-23, 데이터 data/enc2)
+ENC_VERSION = 3
 
 
 def active_effect_vec(mon: Any) -> List[float]:
