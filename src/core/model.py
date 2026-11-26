@@ -126,9 +126,7 @@ class PokemonEmbeddingLayer(nn.Module):
         self.move_encoder = MoveEncoderBlock(move_dim=move_dim)
 
         # 도구/특성/기술의 설명문 기반 고정 특징 표 (tools/build_entity_features.py) → 미등장 개체도 효과로 표현
-        # 투영은 0으로 시작 → 기존 체크포인트의 동작이 처음엔 그대로. id_dropout은 학습 스크립트가 켬 (ID 없이도 특징만으로 두게)
-        self.id_dropout = 0.0
-        self.novel_p = 0.0  # 학습 중 이 확률로 실제 개체를 "처음 본 개체"(<unk> ID, 특징 0)로 바꿈 → novel 토큰이 학습됨
+        # 투영은 0으로 시작 → 기존 체크포인트의 동작이 처음엔 그대로
         with open(vocab_path, "r", encoding="utf-8") as f:
             _v = json.load(f)
         self.unk = {k: _v[k]["<unk>"] for k in ("item", "ability", "move")}
@@ -144,14 +142,9 @@ class PokemonEmbeddingLayer(nn.Module):
                 setattr(self, f"{kind}_proj", proj)
 
     def _emb(self, kind, ids):
-        if self.novel_p > 0:
-            real = (ids > 0) & (ids < self.unk[kind])  # 빈 자리(0)/novel/hidden은 그대로
-            ids = torch.where(real & (torch.rand(ids.shape, device=ids.device) < self.novel_p), torch.full_like(ids, self.unk[kind]), ids)
         e = getattr(self, f"{kind}_embed")(ids)
         if not self.has_feat:
             return e
-        if self.id_dropout > 0:
-            e = e.masked_fill((torch.rand(ids.shape, device=ids.device) < self.id_dropout).unsqueeze(-1), 0.0)
         return e + getattr(self, f"{kind}_proj")(getattr(self, f"{kind}_feat")[ids])
 
     def forward(self, species_stats, item_id, ability_id, type1_id, type2_id, status_id, move_ids, move_numerics):
@@ -292,10 +285,9 @@ class EntityPokemonNetV8(nn.Module):
 
     def __init__(self, vocab_path: str = "data/vocab.json", my_pos: bool = True, d_model: int = 256, n_layers: int = 6, n_heads: int = 8,
                  ff_mult: int = 4, dropout: float = 0.0, history_dim: int = 256, hist_layers: int = 2, latent_dim: int = 256,
-                 head_width: int = 192, entity_features: bool = True,
+                 head_width: int = 192,
                  species_dim: int = 32, belief_hidden: int = 256, belief_species_dropout: float = 0.3,
-                 mon_moves: bool = False, pair_glu: int = 0, pair_mode: str = "glu",
-                 forced_legal_zero: bool = False):
+                 mon_moves: bool = False, pair_glu: int = 0, pair_mode: str = "glu"):
         super().__init__()
         self.cfg = dict(model="v8", d_model=d_model, n_layers=n_layers, n_heads=n_heads, ff_mult=ff_mult, dropout=dropout,
                         history_dim=history_dim, hist_layers=hist_layers, latent_dim=latent_dim, head_width=head_width,
@@ -309,16 +301,13 @@ class EntityPokemonNetV8(nn.Module):
         if pair_glu:                  # 기술 x 포켓몬 쌍 모듈(이 파일의 PairGLU, 층마다 하나): 켰을 때만 cfg에 기록
             self.cfg["pair_glu"], self.cfg["pair_mode"] = pair_glu, pair_mode
             self.pair = nn.ModuleList([PairGLU(d_model, pair_glu, n_heads) for _ in range(n_layers)])
-        self.forced_legal_zero = forced_legal_zero    # 합법 기술이 0개(강제 교체)면 "기술 고정"·"잃은 화력" 요약을 0으로. 옛 체크포인트는 꺼진 채(예전 계산) 학습됨
-        if forced_legal_zero:         # 켰을 때만 cfg에 기록
-            self.cfg["forced_legal_zero"] = True
         d = self.d = d_model
         field_dim = FIELD_DIM
         self.n_heads = n_heads
         self.latent_dim = latent_dim
         pos = torch.ones(12) if my_pos else torch.tensor([0.0] * 6 + [1.0] * 6)       # 내 쪽 슬롯/기술 칸 순서는 임의(팀 export 순서)라서 끌 수 있음. 상대 쪽 순서는 공개된 순서라 정보가 있어 유지
         self.register_buffer("pos_gate", pos, persistent=False)
-        self.embeddings = PokemonEmbeddingLayer(vocab_path=vocab_path, feature_path="data/entity_features.npz" if entity_features else "")
+        self.embeddings = PokemonEmbeddingLayer(vocab_path=vocab_path, feature_path="data/entity_features.npz")
         self.matchup = MatchupV7(vocab_path)
         self.belief = SetBelief(vocab_path, species_dim, belief_hidden, belief_species_dropout)
         self.register_buffer("move_table", build_move_table(vocab_path), persistent=False)
@@ -409,7 +398,7 @@ class EntityPokemonNetV8(nn.Module):
         return {"idx": idx, "w": w, "pseudo": pseudo}
 
     @staticmethod
-    def _legal_summary(leg, off_act, n_rev, forced_zero=False):
+    def _legal_summary(leg, off_act, n_rev):
         """leg [B,22] (0/1), off_act [B,4,4] 활성 포켓몬의 기술 4칸 x (배율, 데미지, KO, 공격기) vs 상대 활성, n_rev [B] 공개된 활성 기술 수 -> [B, LEG_G]. 교체는 칸별 비트가 아니라 개수만 (슬롯 순서 통로 제거)"""
         mv = leg[:, :4]
         n_normal, n_attack, n_sw = mv.sum(1), (mv * off_act[..., 3]).sum(1), leg[:, 8:14].sum(1)
@@ -418,9 +407,6 @@ class EntityPokemonNetV8(nn.Module):
         full = off_act[..., :3].amax(1)
         legal_off = torch.where(mv[..., None] > 0, off_act[..., :3], torch.full_like(off_act[..., :3], -1.0)).amax(1).clamp_min(0)
         lost = torch.stack([(full[:, 1] - legal_off[:, 1]).clamp_min(0), (full[:, 2] - legal_off[:, 2]).clamp_min(0)], -1)
-        if forced_zero:   # 기술이 하나도 합법이 아닌 결정(강제 교체)은 고정/화력 손실이 아님: 실제 구애 고정 같은 신호와 섞이지 않게 0
-            has = (n_normal > 0).to(lock.dtype)
-            lock, lost = lock * has, lost * has[:, None]
         return torch.cat([leg[:, :8], torch.stack([n_normal / 4.0, n_attack / 4.0, n_sw / 5.0, leg[:, 4:8].amax(1), one_move, lock], -1), legal_off, lost], -1)
 
     @staticmethod
@@ -438,7 +424,7 @@ class EntityPokemonNetV8(nn.Module):
 
     def _expected_emb(self, kind, ids, q, B):
         """포켓몬 토큰 12개의 특성/도구 임베딩 [B*12, D]. 상대 쪽(뒤 6마리)에서 숨겨진 값(<unk>+1)만 분포 q [B,6,V]의 기대 임베딩 q @ 표로 바꾸고, 나머지는 원래 임베딩.
-        표는 학습용 난수(novel_p, id_dropout)를 뺀 embed.weight + proj(feat)"""
+        표는 embed.weight + proj(feat)"""
         E = self.embeddings
         e = E._emb(kind, ids).view(B, 12, -1)
         w = getattr(E, f"{kind}_embed").weight
@@ -515,7 +501,7 @@ class EntityPokemonNetV8(nn.Module):
         mv_flag[ar, act_m] = leg[:, :4]                                                              # 내 활성 포켓몬의 기술 4칸만 합법성이 의미 있음
         off_act = O.view(B, 6, 6, 4, 4)[ar, opp_act][ar, act_m]                                      # [B,4,4] 내 활성의 기술 4칸이 상대 활성에게
         n_rev_act = (my_move_num[ar, act_m].abs().sum(-1) > 0).sum(-1).float()
-        leg_g = torch.cat([self._legal_summary(leg, off_act, n_rev_act, self.forced_legal_zero), field_vec[:, EFFECT_START:EFFECT_START + EFFECT_DIM], exit_heal[:, None]], -1)      # 합법성 요약 + 양쪽 활성의 효과 열 + 재생력 회복량
+        leg_g = torch.cat([self._legal_summary(leg, off_act, n_rev_act), field_vec[:, EFFECT_START:EFFECT_START + EFFECT_DIM], exit_heal[:, None]], -1)      # 합법성 요약 + 양쪽 활성의 효과 열 + 재생력 회복량
         mon_in = torch.cat(parts + [mon_extra.reshape(B * 12, MON_X), n_rev, mon_flag.reshape(B * 12, 1)], -1)
         mv_in = torch.cat([E.move_encoder(raw, mvn), raw, mvn, mv_extra.reshape(B * 12, 4, MV_EXTRA), mv_flag.reshape(B * 12, 4, 1)], -1)
         side = torch.arange(12, device=dev) // 6

@@ -1,4 +1,4 @@
-"""도구/특성/기술 특징 표: 0 초기화 투영이면 기존 동작과 동일 / ID 드롭아웃. 실행: python tests/test_entity_features.py"""
+"""도구/특성/기술 특징 표: 0 초기화 투영이면 기존 동작과 동일 / 투영을 키우면 미등장 개체도 표현됨. 실행: python tests/test_entity_features.py"""
 import sys
 sys.path.insert(0, ".")
 import numpy as np
@@ -19,7 +19,5 @@ with torch.no_grad():
 assert torch.equal(a, b), "0 초기화 투영인데 출력이 달라짐"
 
 with torch.no_grad():
-    nz = m.embeddings.item_proj.weight.data.normal_(); assert m.embeddings._emb("item", unseen).abs().sum() > 0, "미등장 개체가 특징으로 표현되지 않음"
-    m.embeddings.id_dropout = 1.0
-    assert torch.allclose(m.embeddings._emb("item", seen), m.embeddings.item_proj(m.embeddings.item_feat[seen])), "ID 드롭아웃 100%면 특징만 남아야 함"
+    m.embeddings.item_proj.weight.data.normal_(); assert m.embeddings._emb("item", unseen).abs().sum() > 0, "미등장 개체가 특징으로 표현되지 않음"
 print("OK")
