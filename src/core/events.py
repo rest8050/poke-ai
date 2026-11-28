@@ -28,7 +28,8 @@ _SKIP = {"foulplay", "bodypress", "seismictoss", "nightshade", "superfang", "nat
          "lastrespects", "beatup", "counter", "mirrorcoat", "metalburst", "endeavor", "finalgambit", "bide"}
 
 
-def _n(x):
+def to_id(x):
+    """Showdown id: 소문자 영숫자만 ('Great Tusk' -> 'greattusk')"""
     return re.sub(r"[^a-z0-9]", "", str(x).lower())
 
 
@@ -65,7 +66,7 @@ def expected_frac(A, D, mv, crit, a_mine=False, d_mine=False):
     a = (_own(A, ak, a_mine) or _stat(A.base_stats[ak], lvl, 252)) * _boost(ab)
     d = (_own(D, dk, d_mine) or _stat(D.base_stats[dk], D.level or 100, 84)) * _boost(db)
     hp = _own(D, "hp", d_mine) or ((2 * D.base_stats["hp"] + 31 + 21) * (D.level or 100)) // 100 + (D.level or 100) + 10
-    a_item, d_item = _n(A.item or "") if a_mine else "", _n(D.item or "") if d_mine else ""
+    a_item, d_item = to_id(A.item or "") if a_mine else "", to_id(D.item or "") if d_mine else ""
     if a_item == ("choiceband" if phys else "choicespecs"):
         a *= 1.5
     if (d_item == "assaultvest" and not phys) or d_item == "eviolite":
@@ -104,9 +105,9 @@ class EventTracker:
             return
         r = max(-1.5, min(1.5, math.log(a["lost"] / a["exp"])))
         if a["side"] == "opp":  # 상대가 나를 때림 → 그 공격자의 공격 잔차
-            t = self._s(_n(a["A"].species))["atk"]
+            t = self._s(to_id(a["A"].species))["atk"]
         else:  # 내가 상대를 때림 → 그 방어자의 방어 잔차 (클수록 무름)
-            t = self._s(_n(a["D"].species))["defn"]
+            t = self._s(to_id(a["D"].species))["defn"]
         t[0] += 1
         t[1] += r
 
@@ -154,9 +155,9 @@ def _speed(battle, side, mon):
     v = (_own(mon, "spe", mine) or _stat(mon.base_stats["spe"], mon.level or 100, 252)) * _boost(mon.boosts.get("spe", 0)) * RevealTracker._pq_speed(mon)
     if mon.status == Status.PAR:
         v *= 0.5
-    if mine and _n(mon.item or "") == "choicescarf":
+    if mine and to_id(mon.item or "") == "choicescarf":
         v *= 1.5
-    if mine and _WEATHER_SPEED.get(_n(mon.ability or "")) in (battle.weather or {}):
+    if mine and _WEATHER_SPEED.get(to_id(mon.ability or "")) in (battle.weather or {}):
         v *= 2.0
     conds = battle.side_conditions if mine else battle.opponent_side_conditions
     return v * (2.0 if SideCondition.TAILWIND in conds else 1.0)
@@ -191,12 +192,12 @@ def _hook(orig):
             if kind == "move" and not tags:
                 side = "me" if split_message[2][:2] == self.player_role else "opp"
                 mon = _mon(self, split_message[2][:2])
-                mv = Move(_n(split_message[3]), gen=9)
+                mv = Move(to_id(split_message[3]), gen=9)
                 ev.moved[side] = 1.0
                 if not ev.moves:      # 턴의 첫 기술: 양쪽 속도를 지금 기록 (나중에 움직이는 쪽이 맞고 나서 속도가 변해도(깨어진갑옷, 마비, 얼다바람) 순서는 이 시점 기준)
-                    ev.snap = {s_: (_n(m_.species), _speed(self, s_, m_)) for s_, m_ in (("me", self.active_pokemon), ("opp", self.opponent_active_pokemon)) if m_ is not None}
+                    ev.snap = {s_: (to_id(m_.species), _speed(self, s_, m_)) for s_, m_ in (("me", self.active_pokemon), ("opp", self.opponent_active_pokemon)) if m_ is not None}
                 snap = ev.snap.get(side)
-                ev.moves.append((side, snap[1] if snap and snap[0] == _n(mon.species) else _speed(self, side, mon), mv.priority, Field.TRICK_ROOM in self.fields, _n(mon.species),
+                ev.moves.append((side, snap[1] if snap and snap[0] == to_id(mon.species) else _speed(self, side, mon), mv.priority, Field.TRICK_ROOM in self.fields, to_id(mon.species),
                                  RevealTracker._can_priority_modified(self, mon, mv.id)))
                 ev.attack = {"side": side, "A": mon, "mv": mv, "D": None, "n": 0, "lost": 0.0, "ko": False, "crit": False, "exp": None}
             elif kind == "-crit" and ev.attack:
@@ -238,7 +239,7 @@ if not getattr(AbstractBattle.parse_message, "_ev_hooked", False):
 # 추론 (상대만): 돌격 부츠 (장판이 있는데 교체 후 피해/상태/끈끈이를 안 받음), 구애 스카프 (같은 우선도에서 최대 속도 가정으로도 못 앞서는데 먼저 움직임),
 #   날씨 바위 (날씨가 5번째 upkeep 이후에도 안 끝남), 구애 도구는 서로 다른 기술을 쓰면 취소 (can_choice)
 # 행동 기록: 양쪽의 마지막 행동(기술/교체), 등장 후 쓴 기술 집합과 등장한 턴, 소원 / 미래예지 남은 턴
-# 알려지지 않은 것은 None. 종 이름(_n(species))을 키로 씀.
+# 알려지지 않은 것은 None. 종 이름(to_id(species))을 키로 씀.
 # ponytail: 구애 스카프 추론은 두 번 움직인 턴만 (한 번만 움직인 턴은 Foul Play가 내가 고른 기술을 알아야 해서 생략), 기술/특성이 복사/교환되는 경우(트레이스 등)는 마지막 공개가 덮어씀,
 #           데미지 계산 기반의 세트 거르기(update_dataset_possibilities)는 도구/특성을 직접 정하지 않아 옮기지 않음
 ROCK = {"sun": "heatrock", "rain": "damprock", "sand": "smoothrock", "hail": "icyrock", "snow": "icyrock"}
@@ -253,7 +254,7 @@ _POISON_IMMUNE = {"immunity", "pastelveil"}
 def _abilities(mon):
     """종이 가질 수 있는 특성 이름 집합 (정규화)"""
     pa = getattr(mon, "possible_abilities", None) or {}
-    return {_n(a) for a in (pa.values() if isinstance(pa, dict) else pa)}
+    return {to_id(a) for a in (pa.values() if isinstance(pa, dict) else pa)}
 
 
 class RevealTracker:
@@ -304,17 +305,17 @@ class RevealTracker:
     def _owner(self, battle, ident):
         side = self._side(battle, ident)
         mon = self._mon(battle, side) if side else None
-        return (side, _n(mon.species)) if mon is not None else (None, None)
+        return (side, to_id(mon.species)) if mon is not None else (None, None)
 
     def _set_ability(self, battle, ident, name):
         side, sp = self._owner(battle, ident)
         if side:
-            self.ability[side][sp] = _n(name)
+            self.ability[side][sp] = to_id(name)
 
     def _set_item(self, battle, ident, name, inferred=False):
         side, sp = self._owner(battle, ident)
         if side:
-            self.item[side][sp] = _n(name) if name else None
+            self.item[side][sp] = to_id(name) if name else None
             self.inferred[side][sp] = inferred
 
     # ---- 메시지 처리 (poke-env의 parse_message가 끝난 뒤 호출)
@@ -332,7 +333,7 @@ class RevealTracker:
             self.turn = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else self.turn + 1
             for s in ("me", "opp"):
                 mon = self._mon(battle, s)
-                a = self.age[s].get(_n(mon.species)) if mon is not None else None
+                a = self.age[s].get(to_id(mon.species)) if mon is not None else None
                 if a and a["status"] in ("slp", "tox"):
                     a["age"] += 1
         else:
@@ -355,7 +356,7 @@ class RevealTracker:
         elif kind == "-heal" and any("move: Wish" in p for p in parts) and sd:
             self.wish[sd] = 0
         elif kind == "-prepare" and len(parts) > 3 and sd:
-            self.prep[sd] = _n(parts[3])
+            self.prep[sd] = to_id(parts[3])
             self.synth[sd].add(self.prep[sd])
         elif kind == "-status" and len(parts) > 3:
             side, sp = self._owner(battle, parts[2])
@@ -374,7 +375,7 @@ class RevealTracker:
         for s in ("me", "opp"):                                     # 다음 교체 때 비교할 HP
             mon = self._mon(battle, s)
             if mon is not None:
-                self.hp_seen[s][_n(mon.species)] = mon.current_hp_fraction
+                self.hp_seen[s][to_id(mon.species)] = mon.current_hp_fraction
 
     def _reveal(self, battle, parts, kind):
         ident0 = parts[2] if len(parts) > 2 and _IDENT.match(parts[2]) else None
@@ -427,13 +428,13 @@ class RevealTracker:
         side, sp = self._owner(battle, parts[2])
         if not side:
             return
-        mv = _n(parts[3])
+        mv = to_id(parts[3])
         self.last_move_ident = parts[2]
         if self.prep[side]:                                # 충전이 끝나는 행동
             self.synth[side].discard(self.prep[side])
             self.prep[side] = None
         mon = self._mon(battle, side)
-        if sp == "slaking" or (mon is not None and _n(mon.ability or self.ability[side].get(sp) or "") == "truant"):
+        if sp == "slaking" or (mon is not None and to_id(mon.ability or self.ability[side].get(sp) or "") == "truant"):
             self.synth[side].add("truant")
         prev = self.last_move_sp[side]
         self.last_move_sp[side] = (sp, mv)
@@ -464,7 +465,7 @@ class RevealTracker:
             return False
 
     def _weather(self, battle, parts):
-        name = _n(parts[2]) if len(parts) > 2 else "none"
+        name = to_id(parts[2]) if len(parts) > 2 else "none"
         if name == "none":
             self.weather = None
         elif "[upkeep]" in parts:
@@ -485,14 +486,14 @@ class RevealTracker:
     def _known_item_by_species(battle, side, sp):
         """poke-env가 이미 아는 도구 (Foul Play의 UNKNOWN_ITEM이 아닌 경우)"""
         mon = RevealTracker._mon(battle, side)
-        return mon is not None and _n(mon.species) == sp and mon.item not in (None, "", "unknown_item")
+        return mon is not None and to_id(mon.species) == sp and mon.item not in (None, "", "unknown_item")
 
     # ---- 돌격 부츠 추론 (Foul Play check_heavydutyboots): 교체 직후 줄들에서 장판 피해/상태/끈끈이가 없으면
     def _resolve_boots(self, battle):
         pend, self.pending_boots = self.pending_boots, None
         sp = pend["sp"]
         mon = battle.opponent_active_pokemon
-        if mon is None or _n(mon.species) != sp or sp in self.impossible_boots or self.item["opp"].get(sp) or self._known_item_by_species(battle, "opp", sp):
+        if mon is None or to_id(mon.species) != sp or sp in self.impossible_boots or self.item["opp"].get(sp) or self._known_item_by_species(battle, "opp", sp):
             return
         abil = _abilities(mon)
         if "magicguard" in abil:
@@ -500,14 +501,14 @@ class RevealTracker:
         sc = battle.opponent_side_conditions
         types = {t.name.lower() for t in mon.types if t}
         lines = pend["lines"]
-        flying, levitate = "flying" in types, ("levitate" in abil or _n(mon.ability or "") == "levitate")
+        flying, levitate = "flying" in types, ("levitate" in abil or to_id(mon.ability or "") == "levitate")
         took = lambda tag: any(len(p) > 4 and p[1] == "-damage" and p[4] == tag for p in lines)
         if sc.get(SideCondition.STEALTH_ROCK, 0) > 0:
             hit = took("[from] Stealth Rock")
         elif sc.get(SideCondition.SPIKES, 0) > 0 and not levitate and not flying:
             hit = took("[from] Spikes")
         elif (sc.get(SideCondition.TOXIC_SPIKES, 0) > 0 and pend["status"] is None and not (types & {"flying", "poison", "steel"}) and not levitate
-              and _n(mon.ability or "") not in _POISON_IMMUNE):
+              and to_id(mon.ability or "") not in _POISON_IMMUNE):
             hit = any(len(p) > 3 and p[1] == "-status" and p[3] in ("psn", "tox") for p in lines)
         elif sc.get(SideCondition.STICKY_WEB, 0) > 0 and not flying and "levitate" not in abil:
             hit = any(len(p) == 4 and p[1] == "-activate" and p[3] == "move: Sticky Web" for p in lines)
@@ -527,7 +528,7 @@ class RevealTracker:
         if len(moves) != 2 or self._side(battle, moves[0][2]) != "opp" or self._side(battle, moves[1][2]) != "me":
             return
         try:
-            m0, m1 = Move(_n(moves[0][3]), gen=9), Move(_n(moves[1][3]), gen=9)
+            m0, m1 = Move(to_id(moves[0][3]), gen=9), Move(to_id(moves[1][3]), gen=9)
         except Exception:
             return
         if m0.priority != m1.priority:
@@ -535,17 +536,17 @@ class RevealTracker:
         opp, me = battle.opponent_active_pokemon, battle.active_pokemon
         if opp is None or me is None:
             return
-        sp = _n(opp.species)
+        sp = to_id(opp.species)
         if self.item["opp"].get(sp) or self._known_item_by_species(battle, "opp", sp) or not self.can_choice.get(sp, True):
             return
         if self._can_speed_modified(battle, opp) or self._can_priority_modified(battle, opp, m0.id) or self._can_priority_modified(battle, me, m1.id):
             return
-        if _n(me.ability or "") == "unburden" and me.item in (None, ""):
+        if to_id(me.ability or "") == "unburden" and me.item in (None, ""):
             return
         # 속도는 각자 기술을 쓴 시점의 값 (EventTracker.moves): 턴이 끝난 뒤의 상태로 비교하면 그 턴에 생긴 랭크 변화/마비/순풍 때문에 잘못 추론함 (실제 세트와 대조: 스카프로 보인 것의 42~49%만 진짜였음)
         first = getattr(battle.__dict__.get("_ev"), "turn_first", {})
         fo, fm = first.get("opp"), first.get("me")
-        if not fo or not fm or fo[4] != sp or fm[4] != _n(me.species) or fo[3] or fm[3]:
+        if not fo or not fm or fo[4] != sp or fm[4] != to_id(me.species) or fo[3] or fm[3]:
             return                                         # 트릭룸에서는 추론하지 않음: 스카프는 빨라지는 도구라 '느린 쪽이 먼저'인 판에서는 근거가 못 됨
         if not (me.stats or {}).get("spe"):
             return                                         # 내 실제 스피드를 모르면(관전 리플레이) 비교 불가

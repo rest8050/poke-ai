@@ -1,6 +1,6 @@
 """AI가 잘 쓰는 강한 팀 선별: 후보 팀마다 '그 팀 하나로 고정한 AI' 대 '래더 팀 풀의 무작위 AI'를 붙여 승률(=팀+운용 실력)을 잰 뒤,
 단계마다 판 수를 늘리며 상위만 남기는 successive halving. 같은 모델이 양쪽을 맡음.
-사용: python tools/team_screen.py run [--model v1_full_r3] [--n0 400] [--k 24,80,160] [--keep 72,24] [--port 8000] [--workers 5]
+사용: python tools/team_screen.py   (설정은 파일 위 상수: 모델 v1_full_r3, 후보 400, 단계별 판 수 24/80/160, 남길 팀 72/24)
   단계별 결과: results/team_screen/stage<i>.jsonl (한 팀 끝날 때마다 한 줄 → 중간에 끊어도 같은 명령으로 이어서 진행)
   최종: data/team_pool_strong.json (마지막 단계 승률 순, 종이 겹치는 팀은 제외) + results/team_screen/final.txt
 선별 점수 = 승수에 사전(평균 45%, 가중 20판)을 더한 사후평균(적은 판 수로 우연히 높은 팀이 올라오는 걸 줄임)
@@ -23,6 +23,8 @@ from tools.arena import port_open, resolve, watchdog
 
 D = os.environ.get("TEAM_SCREEN_DIR", "results/team_screen")
 OPP_POOL = "data/team_pool_metamon_holdout.json"
+MODEL, N0, KS, KEEPS, OUT = "v1_full_r3", 400, (24, 80, 160), (72, 24), "data/team_pool_strong.json"   # 모델, 첫 후보 수, 단계별 판 수, 단계별 남길 팀 수, 결과 풀
+PORT, WORKERS, CONCURRENT, MAX_BATTLE_SEC = 8000, 5, 12, 900
 toid = lambda s: re.sub(r"[^a-z0-9]", "", str(s).lower())
 
 
@@ -48,13 +50,13 @@ async def worker(a):
     from poke_env import AccountConfiguration, ServerConfiguration
     from poke_env.concurrency import POKE_LOOP
     from src.core.model import model_from_ckpt
-    from src.evaluation.logging_player import LoggingPlayer
+    from src.core.player import LoggingPlayer
     from team_pool import RandomPoolTeambuilder
 
-    teams = json.load(open(a.cands, encoding="utf-8"))["teams"][a.idx::a.workers]
+    teams = json.load(open(a.cands, encoding="utf-8"))["teams"][a.idx::WORKERS]
     opp = [t["export"] for t in json.load(open(OPP_POOL, encoding="utf-8-sig"))["teams"]]
     model = model_from_ckpt(a.ckpt).eval()
-    server = ServerConfiguration(f"ws://localhost:{a.port}/showdown/websocket", "https://play.pokemonshowdown.com/action.php?")
+    server = ServerConfiguration(f"ws://localhost:{PORT}/showdown/websocket", "https://play.pokemonshowdown.com/action.php?")
     out = f"{D}/stage{a.stage}.jsonl"
     done = {r["team"] for r in read_stage(a.stage)}
     voided = set()
@@ -75,12 +77,12 @@ async def worker(a):
 
         def make(suffix, exports):
             p = Player(mode="argmax", model=model, battle_format="gen9ou", server_configuration=server,
-                       account_configuration=AccountConfiguration(f"s{a.stage}{a.idx}x{n % 1000}{suffix}", None), max_concurrent_battles=a.concurrent)
+                       account_configuration=AccountConfiguration(f"s{a.stage}{a.idx}x{n % 1000}{suffix}", None), max_concurrent_battles=CONCURRENT)
             p._team = RandomPoolTeambuilder(exports)
             return p
         pa, pb = make("a", [t["export"]]), make("b", opp)
         pa.res = []
-        watch = asyncio.run_coroutine_threadsafe(watchdog(pa, a.max_battle_sec, voided), POKE_LOOP)
+        watch = asyncio.run_coroutine_threadsafe(watchdog(pa, MAX_BATTLE_SEC, voided), POKE_LOOP)
         await pa.battle_against(pb, n_battles=a.k)
         watch.cancel()
         r = pa.res
@@ -96,10 +98,9 @@ async def worker(a):
 
 def run_stage(a, stage, cands_path, k):
     todo = len(json.load(open(cands_path, encoding="utf-8"))["teams"])
-    base = [sys.executable, os.path.abspath(__file__), "--worker", "--stage", str(stage), "--cands", cands_path, "--k", str(k), "--ckpt", a.ckpt,
-            "--port", str(a.port), "--workers", str(a.workers), "--concurrent", str(a.concurrent), "--max-battle-sec", str(a.max_battle_sec)]
+    base = [sys.executable, os.path.abspath(__file__), "--worker", "--stage", str(stage), "--cands", cands_path, "--k", str(k), "--ckpt", a.ckpt]
     procs = [subprocess.Popen(base + ["--idx", str(i)], stdout=open(f"logs/team_screen_s{stage}_{i}.log", "w"), stderr=subprocess.STDOUT)
-             for i in range(a.workers)]
+             for i in range(WORKERS)]
     t0, last = time.time(), 0
     while any(p.poll() is None for p in procs):
         time.sleep(10)
@@ -111,16 +112,16 @@ def run_stage(a, stage, cands_path, k):
 
 
 def controller(a):
-    a.ckpt = resolve(a.model)
-    ks, keeps = [int(x) for x in a.k.split(",")], [int(x) for x in a.keep.split(",")]
+    a.ckpt = resolve(MODEL)
+    ks, keeps = KS, KEEPS
     assert len(ks) == len(keeps) + 1
     os.makedirs(D, exist_ok=True)
     sd = None
-    if not port_open(a.port):
-        sd = subprocess.Popen([shutil.which("node"), "pokemon-showdown", "start", "--no-security", str(a.port)], cwd="pokemon-showdown",
+    if not port_open(PORT):
+        sd = subprocess.Popen([shutil.which("node"), "pokemon-showdown", "start", "--no-security", str(PORT)], cwd="pokemon-showdown",
                               stdout=open("logs/showdown_team_screen.log", "w"), stderr=subprocess.STDOUT)
         for _ in range(60):
-            if port_open(a.port):
+            if port_open(PORT):
                 break
             time.sleep(1)
     try:
@@ -128,10 +129,10 @@ def controller(a):
         if not os.path.exists(c0):   # 후보: 래더 팀 풀에서 무작위(시드 고정). 평가용 상대 풀(holdout)과 겹치는 팀은 제외
             pool = json.load(open("data/team_pool_metamon.json", encoding="utf-8-sig"))["teams"]
             random.Random(0).shuffle(pool)
-            json.dump({"teams": pool[:a.n0]}, open(c0, "w", encoding="utf-8"), ensure_ascii=False)
+            json.dump({"teams": pool[:N0]}, open(c0, "w", encoding="utf-8"), ensure_ascii=False)
         cands = c0
         for s, k in enumerate(ks):
-            print(f"== 단계 {s}: 후보 {len(json.load(open(cands, encoding='utf-8'))['teams'])}팀 x {k}판 ({a.model})", flush=True)
+            print(f"== 단계 {s}: 후보 {len(json.load(open(cands, encoding='utf-8'))['teams'])}팀 x {k}판 ({MODEL})", flush=True)
             run_stage(a, s, cands, k)
             if s < len(keeps):
                 allr = {}
@@ -151,10 +152,10 @@ def controller(a):
 
 
 def final(a, cands):
-    last = {r["team"]: r for r in read_stage(len(a.k.split(",")) - 1)}
+    last = {r["team"]: r for r in read_stage(len(KS) - 1)}
     cur = {t["name"]: t for t in json.load(open(cands, encoding="utf-8"))["teams"]}
     allw = {}
-    for st in range(len(a.k.split(","))):
+    for st in range(len(KS)):
         for r in read_stage(st):
             w, n = allw.get(r["team"], (0, 0)); allw[r["team"]] = (w + r["w"], n + r["w"] + r["l"])
     rows = sorted((n for n in cur if n in last), key=lambda n: -last[n]["w"] / max(1, last[n]["w"] + last[n]["l"]))
@@ -166,24 +167,18 @@ def final(a, cands):
         lines.append(f"{'제외(종 겹침)' if dup else '선정':10s} {n:14s} 마지막 단계 {r['w']}/{games} = {r['w'] / max(1, games):5.1%} | 누적 {allw[n][0]}/{allw[n][1]} = {allw[n][0] / max(1, allw[n][1]):5.1%} | {', '.join(sorted(sp))}")
         if not dup:
             chosen.append(cur[n])
-    json.dump({"source": "tools/team_screen.py", "format": "gen9ou", "model": a.model, "teams": chosen}, open(a.out, "w", encoding="utf-8"), ensure_ascii=False)
+    json.dump({"source": "tools/team_screen.py", "format": "gen9ou", "model": MODEL, "teams": chosen}, open(OUT, "w", encoding="utf-8"), ensure_ascii=False)
     open(f"{D}/final.txt", "w", encoding="utf-8").write("\n".join(lines))
     print("\n".join(lines), flush=True)
-    print(f"\n최종 {len(chosen)}팀 -> {a.out}", flush=True)
+    print(f"\n최종 {len(chosen)}팀 -> {OUT}", flush=True)
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", nargs="?", default="run")
-    ap.add_argument("--model", default="v1_full_r3"); ap.add_argument("--n0", type=int, default=400)
-    ap.add_argument("--k", default="24,80,160"); ap.add_argument("--keep", default="72,24")
-    ap.add_argument("--port", type=int, default=8000); ap.add_argument("--workers", type=int, default=5)
-    ap.add_argument("--concurrent", type=int, default=12); ap.add_argument("--max-battle-sec", type=int, default=900)
-    ap.add_argument("--worker", action="store_true"); ap.add_argument("--stage", type=int); ap.add_argument("--cands")
-    ap.add_argument("--idx", type=int); ap.add_argument("--ckpt"); ap.add_argument("--out", default="data/team_pool_strong.json")
+    ap.add_argument("--worker", action="store_true"); ap.add_argument("--stage", type=int); ap.add_argument("--cands")   # 작업자 프로세스용 (controller가 넘김)
+    ap.add_argument("--idx", type=int); ap.add_argument("--ckpt"); ap.add_argument("--k", type=int)
     a = ap.parse_args()
     if a.worker:
-        a.k = int(a.k)
         asyncio.run(worker(a))
     else:
         controller(a)

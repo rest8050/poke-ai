@@ -1,6 +1,6 @@
 """합법성 범주별 평가: 서버 요청 기반 순수 합법 마스크가 든 npz(build_fp_dataset 출력)에서 모델별로 범주마다 교사/학생의 교체 확률, 종류 KL, 총 KL, 교체 판별 AUC, 일치율을 재고
 (기준 모델 대비) 차이의 판(배틀) 단위 부트스트랩 95% 구간을 냄. 범주: 기술 4개 가능 / 2~3개 가능 / 1개만 가능(구애 고정·앵콜 등) / 교체 봉쇄(교체 가능한 후보가 있는데 불가) — 범주별 결정 수 함께 출력.
-사용: python tools/legal_eval.py --models 기준,모델B,... --sets 이름=경로[,...] [--base 기준]  (모델 이름 = checkpoints/supervised_v2_fp_<이름>.pt)"""
+사용: python tools/legal_eval.py --models 기준,모델B,... --sets 이름=경로[,...]  (차이 기준 = 첫 번째 모델, 모델 이름 = checkpoints/supervised_v2_fp_<이름>.pt)"""
 import argparse
 import sys
 
@@ -104,20 +104,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--models", required=True)
     ap.add_argument("--sets", required=True)
-    ap.add_argument("--base", default=None, help="차이를 낼 기준 모델 (기본: --models의 첫 번째)")
-    ap.add_argument("--max-battles", type=int, default=0, help="디버그용: 앞쪽 배틀 N개만")
     args = ap.parse_args()
     models = args.models.split(",")
-    base = args.base or models[0]
+    base = models[0]
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     rng = np.random.RandomState(0)
     nets = {n: model_from_ckpt(f"checkpoints/supervised_v2_fp_{n}.pt").to(dev).eval() for n in models}
     for spec in args.sets.split(","):
         name, path = spec.split("=", 1)
         d = load_set(path)
-        if args.max_battles:
-            k = int(np.cumsum(d["lens"])[args.max_battles - 1])
-            d = {key: (val[:args.max_battles] if key == "lens" else val[:k]) for key, val in d.items()}
         cat, battle = categorize(d)
         T = d["target"].astype(np.float64)
         R = {n: per_decision(infer(net, d, dev), T) for n, net in nets.items()}

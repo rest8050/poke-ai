@@ -124,14 +124,14 @@ if __name__ == "__main__":
     print("effectiveness self-check OK")
 
 
-# ===== mechanics: torch 없이 쓰는 게임 메커니즘 상수 (matchup.py의 텐서 계산과 damage_calc.py의 스칼라 기준 계산이 같은 표를 씀). =====
+# ===== mechanics: torch 없이 쓰는 게임 메커니즘 상수 (matchup_v7.py의 텐서 계산과 아래 스칼라 기준 계산이 같은 표를 씀). =====
 # 이 특성을 가진 방어측은 해당 타입 공격기에 무효 (공중부양 계열 + 흡수/마중물 계열)
 IMMUNE_ABILITIES = {"levitate": "ground", "eartheater": "ground", "flashfire": "fire", "wellbakedbody": "fire", "waterabsorb": "water",
                     "dryskin": "water", "stormdrain": "water", "voltabsorb": "electric", "lightningrod": "electric", "motordrive": "electric",
                     "sapsipper": "grass"}
 
 
-# ===== damage_calc: 모델의 손계산(src/core/matchup.py의 Matchup + 인코더의 능력치/위력 보정)을 torch 없이 한 쌍씩 계산하는 기준 구현. =====
+# ===== damage_calc: 모델의 손계산(src/core/matchup_v7.py + 인코더의 능력치/위력 보정)을 torch 없이 한 쌍씩 계산하는 기준 구현. =====
 # 사건 단위 진단(tools/damage_residual_report.py)이 "모델이 쓰는 손계산이 실제 피해와 얼마나 어긋나는가"를 특성/도구/기술별로 재는 데 씀.
 #
 # Matchup과 같은 근사: 레벨 100 공식(42 x 위력 x A/D / 50 + 2), 자속 1.5(원래 타입 + 테라 중이면 테라 타입), 화상이면 물리 0.5,

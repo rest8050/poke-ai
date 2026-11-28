@@ -13,7 +13,8 @@ import re
 from poke_env.battle import Move
 from poke_env.data import GenData
 
-from src.training.replay_dataset import _hindsight, _norm
+from src.core.events import to_id
+from src.training.replay_dataset import _hindsight
 
 PAD = "splash"
 USAGE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "foul-play", "fp", "data", "smogon_stats_cache", "gen9ou-0.json")
@@ -31,7 +32,7 @@ _DEX = None
 def _usage():
     global _USAGE
     if _USAGE is None:
-        _USAGE = {_norm(k): v for k, v in json.load(open(USAGE_PATH, encoding="utf-8")).items()}
+        _USAGE = {to_id(k): v for k, v in json.load(open(USAGE_PATH, encoding="utf-8")).items()}
     return _USAGE
 
 
@@ -65,9 +66,9 @@ def estimate(sp, details, hind):
     u = _usage().get(sp, {})
     spread = _top(u.get("Spreads"))
     nature, evs = (spread.split(":")[0].lower(), [int(x) for x in spread.split(":")[1].split("/")]) if spread else ("serious", [84] * 6)
-    ability = hind.get("ability") or _norm(_top(u.get("Abilities")) or dex["abilities"]["0"])
+    ability = hind.get("ability") or to_id(_top(u.get("Abilities")) or dex["abilities"]["0"])
     item = hind["item"] if hind.get("item") else (_top(u.get("Items")) or "leftovers")
-    tera = hind.get("tera") or _top(u.get("Tera Types")) or _norm(dex["types"][0])
+    tera = hind.get("tera") or _top(u.get("Tera Types")) or to_id(dex["types"][0])
     level = int(m.group(1)) if (m := re.search(r"L(\d+)", details)) else 100
     stats = calc_stats(dex["baseStats"], nature, evs, level)
     moves = list(hind.get("moves") or [])[:4]
@@ -111,14 +112,14 @@ class Team:
         self.side, self.user, self.rqid, self.used_tera = side, user, 0, False
         self.mons = {}                                  # 미리보기 종 id → Mon
         for details in previews:
-            sp = _norm(details.split(",")[0])
+            sp = to_id(details.split(",")[0])
             self.mons[sp] = Mon(estimate(sp, details, hind.get(sp, {})))
         self.order = list(self.mons.values())           # PS의 side.pokemon 순서 (맨 앞이 활성)
         self.nick = {}                                  # 'p2: Nick' → Mon
         self.active = None
 
     def find(self, details):
-        sp = _norm(details.split(",")[0])
+        sp = to_id(details.split(",")[0])
         if sp in self.mons:
             return self.mons[sp]
         return next((m for k, m in self.mons.items() if k.startswith(sp) or sp.startswith(k)), None)
@@ -172,17 +173,17 @@ class Team:
         elif ev == "-enditem":
             mon.item = ""
         elif ev == "-item":
-            mon.item = _norm(s[3])
+            mon.item = to_id(s[3])
         elif ev == "-terastallize":
-            mon.terad, mon.tera, self.used_tera = True, _norm(s[3]), True
+            mon.terad, mon.tera, self.used_tera = True, to_id(s[3]), True
         elif ev == "detailschange":
             mon.details = s[3]
         elif ev == "-prepare":
-            mon.lock = _norm(s[3])
+            mon.lock = to_id(s[3])
         elif ev == "-mustrecharge":
             mon.recharge = True
         elif ev == "move" and not any(x.startswith("[from]") for x in s[4:]):
-            mid = _norm(s[3])
+            mid = to_id(s[3])
             mon.used[mid], mon.last = mon.used.get(mid, 0) + 1, mid
             if mon.lock == mid:
                 mon.lock = None
@@ -240,9 +241,9 @@ def _no_choice(lines, side):
     for s in lines:
         if len(s) > 3 and s[2].startswith(side) and len(s[2]) > 2 and s[2][2] in "abc":
             if s[1] in ("switch", "drag"):
-                cur, used = _norm(s[3].split(",")[0]), set()
+                cur, used = to_id(s[3].split(",")[0]), set()
             elif s[1] == "move" and cur and not any(x.startswith("[from]") for x in s[4:]):
-                used.add(_norm(s[3]))
+                used.add(to_id(s[3]))
                 if len(used) >= 2:
                     out.add(cur)
     return out
@@ -327,7 +328,7 @@ def convert(log_text, side, user, tag, oracle=None, world=None):
                     team.update(s)
             except (KeyError, ValueError) as ex:
                 return f"track_fail:{ex!r}"
-            if s[1] == "faint" or (s[1] == "-enditem" and _norm(s[3]) in ("ejectbutton", "ejectpack")):
+            if s[1] == "faint" or (s[1] == "-enditem" and to_id(s[3]) in ("ejectbutton", "ejectpack")):
                 faint = True
         chunk.append(j(out))
         if s[1] == "upkeep" and faint and more_switch(i):

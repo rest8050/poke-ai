@@ -52,7 +52,7 @@ python src/training/build_fp_dataset.py --decisions "data/fp_selfplay/ms300/dec_
 python src/training/train_fp_distill.py --data "data/fp_selfplay/ms300/fp_data*.npz" --out checkpoints/supervised_v2_fp_new.pt
 
 # 3. 평가: 새 모델과 기준 모델의 SPRT 대전
-python tools/arena.py new <기준> --delta 0.03
+python tools/arena.py new <기준>
 
 # 4. 배포 묶음 만들기 (2026-11-08부터 서버 배포는 보류. v6 구조는 제거됨)
 bash deploy/build_package.sh <체크포인트 이름>
@@ -60,9 +60,9 @@ bash deploy/build_package.sh <체크포인트 이름>
 
 ## 평가 체계
 
-- `python tools/arena.py <후보> <기준> [--delta 0.03] [--cap 10000]`: 세 팀 풀을 고르게 섞어 대전하고 판마다 장부에 기록합니다. 종료 코드 0=낫다, 1=나쁘다, 2=차이 없음, 3=상한 도달.
+- `python tools/arena.py <후보> <기준> [--cap 10000]`: 세 팀 풀을 고르게 섞어 대전하고 판마다 장부에 기록합니다. 종료 코드 0=낫다, 1=나쁘다, 2=차이 없음, 3=상한 도달.
 - `python tools/sprt.py <a> <b>`: 장부에 쌓인 결과로 현재 판정을 봅니다.
-- `python tools/bt_report.py --ref v1_full_boot`: 장부 전체의 Elo 레이팅과 95% 구간.
+- `python tools/bt_report.py`: 장부 전체의 Elo 레이팅과 95% 구간.
 
 기본 관문은 3%p(평균 약 2,400판)입니다. 통과한 후보는 2%p(평균 약 5,000판)로 새 판에서 한 번 더 확인한 뒤 기준 모델로 올립니다.
 

@@ -37,7 +37,8 @@ from poke_env.battle import Battle
 
 import src.core.events as events
 from src.core.tensor_encoder import ENC_VERSION
-from src.training.replay_dataset import MOVE_ID, OBS_KEYS, _LOGGER, _capture, _norm, _opp_actions, _preview_mon, legal_from_request
+from src.core.events import to_id
+from src.training.replay_dataset import MOVE_ID, OBS_KEYS, _LOGGER, _capture, _opp_actions, _preview_mon, legal_from_request
 
 GAMMA = 0.995
 KEEP_RATIO = 0.2     # 탐색 분포에서 최고 확률의 이 비율 이상만 목표로 (방문이 극히 적은 꼬리만 제거, 0이면 원본 분포 전체). tools/teacher_ceiling.py가 같은 값을 씀
@@ -71,10 +72,10 @@ STAT_KEYS = ["hp", "atk", "def", "spa", "spd", "spe"]
 def team_info(team):
     """Foul Play 팀 dict(자기 팀, Showdown 형식 nature/evs/ivs 포함) → _preview_mon이 쓰는 dict.
     노력치/성격까지 넣어 종족값 대신 실제 능력치를 인코더에 줌 (내 팀만; export 생략 시 EV=0/IV=31이 Showdown 기본값)"""
-    return {_norm(m["species"]): {
-        "moves": [_norm(x) for x in m["moves"]], "item": _norm(m["item"]) or None,
-        "ability": _norm(m["ability"]) or None, "tera": _norm(m["tera_type"]) or None,
-        "nature": _norm(m.get("nature")) or "serious", "level": _num(m.get("level"), 100),
+    return {to_id(m["species"]): {
+        "moves": [to_id(x) for x in m["moves"]], "item": to_id(m["item"]) or None,
+        "ability": to_id(m["ability"]) or None, "tera": to_id(m["tera_type"]) or None,
+        "nature": to_id(m.get("nature")) or "serious", "level": _num(m.get("level"), 100),
         "evs": [_num((m.get("evs") or {}).get(k), 0) for k in STAT_KEYS],
         "ivs": [_num((m.get("ivs") or {}).get(k), 31) for k in STAT_KEYS],
     } for m in team}
@@ -83,13 +84,13 @@ def team_info(team):
 def _choice_index(choice, moves, team):
     """'기술' | '기술-tera' | 'switch 종' → 22칸 행동 인덱스 (매칭 안 되면 None)"""
     if choice.startswith("switch "):
-        sp = _norm(choice[len("switch "):])
+        sp = to_id(choice[len("switch "):])
         k = next((k for k, s in enumerate(team) if s == sp), None)
         if k is None:       # 폼이 바뀐 이름(예: 오거폰 테라 폼 'ogerpontealtera')은 접두사로 매칭 (한 팀에 같은 종은 하나)
             k = next((k for k, s in enumerate(team) if s and (s.startswith(sp) or sp.startswith(s))), None)
         return None if k is None else 8 + k
     tera = choice.endswith("-tera")
-    mid = _norm(choice.removesuffix("-tera").removesuffix("-mega"))
+    mid = to_id(choice.removesuffix("-tera").removesuffix("-mega"))
     return next((i + (4 if tera else 0) for i, m in enumerate(moves) if m == mid), None)
 
 
@@ -103,7 +104,7 @@ def legal_from_options(r, state):
     names = {o[0] for w in (r.get("worlds") or []) for o in w.get("o", [])}
     if not names:
         return None, []
-    moves, team = [_norm(m) for m in state["moves"]], [_norm(x) for x in state["team_species"]]
+    moves, team = [to_id(m) for m in state["moves"]], [to_id(x) for x in state["team_species"]]
     legal, bad = np.zeros(22, bool), []
     for n in sorted(names):
         i = _choice_index(n, moves, team)
@@ -122,7 +123,7 @@ def to_target(state, policy, keep_ratio, choice=None):
     best = max(w for _, w in policy)
     policy = [(c, w) for c, w in policy if w >= keep_ratio * best]
     t = np.zeros(22, np.float32)
-    moves, team = [_norm(m) for m in state["moves"]], [_norm(s) for s in state["team_species"]]
+    moves, team = [to_id(m) for m in state["moves"]], [to_id(s) for s in state["team_species"]]
     total = sum(w for _, w in policy) or 1.0
     for c, w in policy:
         idx = _choice_index(c, moves, team)
@@ -137,12 +138,12 @@ def to_target(state, policy, keep_ratio, choice=None):
 
 def _apply_request(st, req, kind):
     """상태의 행동 마스크를 서버 요청 기반 순수 합법 마스크로 교체 (못 만들면 규칙 마스크 유지)"""
-    ids = [_norm(x) for x in st["moves"]]
+    ids = [to_id(x) for x in st["moves"]]
     m = legal_from_request(req, ids, st["team_species"], kind)
     if m is not None and m.any():
         st["mask"], st["mask_src"] = m, "request"
         if kind == "turn":      # PP가 바닥난 기술 슬롯 (마스크 점검에서 "제약 없는 상태"의 정당한 예외)
-            empty = {_norm(x.get("id") or x.get("move")) for x in req["active"][0].get("moves", []) if x.get("pp", 1) == 0}
+            empty = {to_id(x.get("id") or x.get("move")) for x in req["active"][0].get("moves", []) if x.get("pp", 1) == 0}
             st["pp_empty"] = np.array([i in empty for i in ids] + [False] * (4 - len(ids)))
 
 
@@ -220,7 +221,7 @@ def replay_states(protocol, side, name, team):
 def action_values(state, worlds):
     """탐색이 본 행동별 가치 -> (q_mean[22], q_vis[22]). 세계(상대 세트 표본)마다 기록된 [옵션, 방문 수, 누적 점수]를 22칸에 모아
     세계 가중치 p x 방문 수로 평균 낸 점수(0~1 승률 척도)와 방문 수 합. 방문이 없는 칸의 q_mean은 NaN"""
-    moves, team = [_norm(m) for m in state["moves"]], [_norm(s) for s in state["team_species"]]
+    moves, team = [to_id(m) for m in state["moves"]], [to_id(s) for s in state["team_species"]]
     num, den, vis = np.zeros(22), np.zeros(22), np.zeros(22)
     for w in worlds or []:
         p = float(w.get("p", 1.0))

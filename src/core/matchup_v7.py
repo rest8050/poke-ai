@@ -1,5 +1,4 @@
-"""매치업 특징 v7 (독립 구현, 상속 없음): 옛 v6 매치업(matchup.py, 제거됨)에 특성 EXEC 규칙(docs/ability_rules_design_A.md)을 더함. 파라미터 없음, 저장된 관측 텐서만 읽음.
-v6 퇴역으로 matchup.py는 삭제됨.
+"""매치업 특징 v7: 학습 파라미터 없는 손계산 (타입/데미지/스피드/선공 + 특성 규칙 docs/ability_rules_design_A.md). 저장된 관측 텐서만 읽음.
 
 입력: my_cat/my_num/my_mv/opp_cat/opp_num/opp_mv (tensor_encoder 레이아웃), field_vec, 상대 특성 분포 opp_ab_prob [B,6,A], 상대 구애스카프 확률 opp_item_prob [B,6]
   num: 0 활성, 1 기절, 2 HP비율, 3~7 랭크/6 (공 방 특공 특방 스피드), 8 레벨, 9 테라 활성, 11~16 능력치/255 (내 쪽=실능력치, 상대=종족값), cat: 0 도구, 1 특성, 2~3 타입, 4 상태, 9 테라 타입
@@ -28,13 +27,11 @@ import json
 import torch
 import torch.nn as nn
 
+from src.core.rules import IMMUNE_ABILITIES
 from src.core.tensor_encoder import EXT_START, NAME_INDEX, SIDE_EXT
 
 WEATHER_OFF, TERRAIN_OFF = (0, 2, 4, 6), (12, 14, 16, 18)      # field_vec: 쾌청/비/모래/눈, 일렉트릭/그래스/사이코/미스트 (내 쪽 장판 시작 20, 상대 32: 리플렉터/빛의장막/오로라베일 각 +0/+2/+4)
 TYPE_N = 21   # 0 없음, 1~18 타입, 19 stellar, 20 <unk> (vocab과 동일) — 0/19/20은 항상 등배
-IMMUNE_ABILITIES = {"levitate": "ground", "eartheater": "ground", "flashfire": "fire", "wellbakedbody": "fire", "waterabsorb": "water",
-                    "dryskin": "water", "stormdrain": "water", "voltabsorb": "electric", "lightningrod": "electric", "motordrive": "electric",
-                    "sapsipper": "grass"}
 INTIM_DELTAS = (-2, -1, 0, 1, 2)        # 위협 입장 시 상대 랭크 변화 후보
 # 위협을 받은 상대 특성별 (공격, 특공, 스피드) 랭크 변화. 목록에 없으면 (-1, 0, 0). 소스: pokemon-showdown/data/abilities.ts
 INTIM_RESULT = {"clearbody": (0, 0, 0), "whitesmoke": (0, 0, 0), "fullmetalbody": (0, 0, 0), "hypercutter": (0, 0, 0),
@@ -53,11 +50,11 @@ MASKS = ("wellspringmask", "hearthflamemask", "cornerstonemask")                
 ATE = {"pixilate": "fairy", "aerilate": "flying", "refrigerate": "ice", "galvanize": "electric"}        # 노말 기술을 이 타입으로 바꾸고 위력 x1.2
 TYPE_BOOST = {"dragonsmaw": ("dragon", 1.5), "waterbubble": ("water", 2.0), "transistor": ("electric", 1.3), "rockypayload": ("rock", 1.5), "steelworker": ("steel", 1.5)}   # 공격측 특성: 그 타입 기술의 공격/특공 배율
 TAGS = ("slicing", "punch", "sound", "contact", "bite", "pulse", "recoil", "secondary", "bodypress", "foulplay", "psyshock")      # data/matchup_tables.json 태그 (tools/gen_matchup_tables.js)
-SPECIAL = ("knockoff", "acrobatics", "facade", "hex", "venoshock", "weatherball", "hpbp", "boostbp", "terablast", "expandingforce", "risingvoltage", "groundhalf", "solar", "freezedry")
 SPECIAL_MOVES = {"knockoff": "knockoff", "acrobatics": "acrobatics", "facade": "facade", "hex": "hex", "venoshock": "venoshock", "weatherball": "weatherball",
                  "eruption": "hpbp", "waterspout": "hpbp", "dragonenergy": "hpbp", "storedpower": "boostbp", "powertrip": "boostbp", "terablast": "terablast",
                  "expandingforce": "expandingforce", "risingvoltage": "risingvoltage", "earthquake": "groundhalf", "bulldoze": "groundhalf", "magnitude": "groundhalf",
                  "solarbeam": "solar", "solarblade": "solar", "freezedry": "freezedry"}
+SPECIAL = tuple(dict.fromkeys(SPECIAL_MOVES.values()))        # 기술별 특수 규칙 열 (mflag의 TAGS 뒤)
 # 등장하면 조건 없이 알림 줄(|-ability|)이 뜨는 특성 (Showdown abilities.ts onStart). 이미 등장했는데 특성이 숨김이면 이 특성들은 아님.
 # 조건이 붙는 것(날씨/필드 특성: 같은 날씨면 안 뜸, 총대장: 쓰러진 동료가 있어야 뜸)은 넣지 않음
 ENTRY_ANNOUNCE = ("intimidate", "pressure", "moldbreaker", "teravolt", "turboblaze", "unnerve", "neutralizinggas", "download", "vesselofruin", "swordofruin", "tabletsofruin",
@@ -67,8 +64,6 @@ NAMED_ABILITIES = tuple(ATT_TAG) + tuple(ATE) + ("adaptability", "hugepower", "p
                                                     "tabletsofruin", "vesselofruin", "cloudnine", "airlock", "supremeoverlord") + tuple(TYPE_BOOST)
 SUN, RAIN, TRICK_ROOM, TAILWIND_MY, TAILWIND_OPP, GRAVITY = 0, 2, 10, 26, 38, 46
 COMBOS = [(w, s, p) for w in (0, 1) for s in (0, 1) for p in (0, 1)]    # 상대 불확실 요인(날씨 특성, 스카프, 장난꾸러기) 있다/없다 조합 8개
-
-
 SPE_BUCKETS = 5
 
 
@@ -92,10 +87,8 @@ class MatchupV7(nn.Module):
         self.register_buffer("chart", chart, persistent=False)                     # [공격 타입, 방어 타입]
         n_ab = ab["<unk>"] + 2                                                     # 0..unk, 숨김(unk+1)까지 (세트 추정 특성 로짓 폭과 같음)
         f_def = torch.ones(n_ab, TYPE_N)
-        for name, t in IMMUNE_ABILITIES.items():
-            f_def[ab[name], tid[t]] = 0.0
-        f_def[ab["thickfat"], tid["fire"]] = f_def[ab["thickfat"], tid["ice"]] = 0.5
-        for name, (t, m) in {"heatproof": ("fire", 0.5), "waterbubble": ("fire", 0.5), "purifyingsalt": ("ghost", 0.5), "dryskin": ("fire", 1.25), "fluffy": ("fire", 2.0)}.items():
+        for name, t, m in [(n, t, 0.0) for n, t in IMMUNE_ABILITIES.items()] + [("thickfat", "fire", 0.5), ("thickfat", "ice", 0.5), ("heatproof", "fire", 0.5),
+                           ("waterbubble", "fire", 0.5), ("purifyingsalt", "ghost", 0.5), ("dryskin", "fire", 1.25), ("fluffy", "fire", 2.0)]:
             f_def[ab[name], tid[t]] = m
         self.register_buffer("f_def", f_def, persistent=False)
         f_grav = f_def.clone()
@@ -161,17 +154,15 @@ class MatchupV7(nn.Module):
             weather[ab[name], w] = 1.0
         self.register_buffer("weather_speed", weather, persistent=False)
         intim = torch.zeros(n_ab, 3, len(INTIM_DELTAS))                            # [특성, (공격, 특공, 스피드), 변화 후보] 원핫
-        default = (-1, 0, 0)
-        for a in range(n_ab):
-            for k, d in enumerate(default):
-                intim[a, k, INTIM_DELTAS.index(d)] = 1.0
+        for k, d in enumerate((-1, 0, 0)):                                        # 목록에 없는 특성의 기본 결과
+            intim[:, k, INTIM_DELTAS.index(d)] = 1.0
         for name, res in INTIM_RESULT.items():
             intim[ab[name]] = 0.0
             for k, d in enumerate(res):
                 intim[ab[name], k, INTIM_DELTAS.index(d)] = 1.0
         self.register_buffer("intim_delta", intim, persistent=False)
         self.register_buffer("deltas", torch.tensor(INTIM_DELTAS, dtype=torch.float), persistent=False)
-        self.balloon, self.scarf = it.get("airballoon", -1), it["choicescarf"]
+        self.balloon, self.scarf = it["airballoon"], it["choicescarf"]
         self.order_items = [it["quickclaw"], it["custapberry"], it["laggingtail"], it["fullincense"]]     # 같은 우선도 안에서 순서를 바꾸는 도구 (opp_order_p의 마지막 축 순서)
         # 고대활성/쿼크차지가 올린 능력치 칸: field_vec[EXT_START (+ SIDE_EXT 상대)] 의 휘발성 효과 [2(고대활성, 쿼크차지), 5(공 방 특공 특방 스피드)]
         self.register_buffer("pq_idx", torch.tensor([[EXT_START + NAME_INDEX[a + s] for s in ("atk", "def", "spa", "spd", "spe")] for a in ("protosynthesis", "quarkdrive")]), persistent=False)
@@ -346,8 +337,7 @@ class MatchupV7(nn.Module):
         gm = grav[:, :, None] & (mt_ == self.ground)                               # 중력 아래 땅 기술: 비행 타입/부유/풍선 면역이 사라짐
         fix = lambda d: torch.where(gm & (d == self.flying), T["normal"], d.expand(-1, -1, 6 * K))        # 비행 -> 일반(땅 상성 1배)
         eff = self.chart[mt_.expand(-1, 6, -1), fix(d_t1).clamp(0, TYPE_N - 1)] * self.chart[mt_.expand(-1, 6, -1), fix(d_t2).clamp(0, TYPE_N - 1)]
-        if self.balloon >= 0:
-            eff = torch.where((def_cat[..., 0] == self.balloon)[..., None] & (mt_ == self.ground) & ~gm, torch.zeros_like(eff), eff)
+        eff = torch.where((def_cat[..., 0] == self.balloon)[..., None] & (mt_ == self.ground) & ~gm, torch.zeros_like(eff), eff)
         by_type = torch.einsum("bia,at->bit", q_def, self.f_def)                    # [B,6,T] 방어측 특성의 타입별 배율 기대값
         by_type_g = torch.einsum("bia,at->bit", q_def, self.f_def_grav)
         eff = eff * torch.pow(4.0, mf("freezedry") * ((d_t1 == T["water"]).float() + (d_t2 == T["water"]).float()))        # 프리즈드라이: 물 타입에 효과가 굉장함
@@ -384,14 +374,12 @@ class MatchupV7(nn.Module):
         out = torch.stack([torch.where(dm, eff / 4.0, torch.zeros_like(eff)), frac.clamp(max=1.5) / 1.5, ko, dm.expand_as(eff).float()], -1)
         return out * d_ok[..., None].float()
 
-    # ---- 스피드 / 선공 (`_speed`) ----
-
     def forward(self, my_cat, my_num, my_mv, opp_cat, opp_num, opp_mv, field_vec, opp_ab_prob, opp_item_prob, opp_mult=None, opp_item_p=None, opp_spe_p=None, opp_order_p=None):
         B, dev = my_cat.size(0), my_cat.device
         ar = torch.arange(B, device=dev)
         q_my = self._onehot(my_cat)
-        q_opp = opp_ab_prob
         ent = self.entry_frac(my_cat, my_num, field_vec)
+        q_opp = opp_ab_prob
         entry_opp = self._entry_opp(my_cat, my_num, opp_num, q_opp)
         D = self._pair(opp_cat, opp_num, opp_mv, False, q_opp, my_cat, my_num, True, q_my, att_mult=opp_mult, entry=ent, cand_f=(entry_opp[..., 0], entry_opp[..., 1]), mid=opp_cat[..., 5:9], field=field_vec, att_item_p=opp_item_p)      # 내 포켓몬이 맞음
         O = self._pair(my_cat, my_num, my_mv, True, q_my, opp_cat, opp_num, False, q_opp, def_mult=opp_mult, entry=self.entry_frac(opp_cat, opp_num, field_vec, 40, opp_item_p), mid=my_cat[..., 5:9], field=field_vec, def_item_p=opp_item_p)                          # 상대 포켓몬이 맞음
@@ -429,7 +417,6 @@ class MatchupV7(nn.Module):
         wgt = (wgt[..., None] * p_k[:, :, None, :]).flatten(2)                                              # [B,6,8K]
         bits = self.combo_bits.repeat_interleave(K, 0)                               # [8K,3]
         spe_opp_c = spe_opp[..., None] * (1.0 + bits[:, 0]) * (1.0 + 0.5 * bits[:, 1]) * ratio.repeat(1, 1, 8)     # [B,6,8K]
-        spe_opp = spe_opp * (ratio * p_k).sum(-1)                                    # 구간 기대 스피드 (출력용)
         # 우선도
         pri = lambda mv: (mv[..., 3] * 7).round()                                    # [B,6,4]
         is_status = lambda mv: mv[..., 4] > 0.85
@@ -444,7 +431,6 @@ class MatchupV7(nn.Module):
             t1 = torch.where(tera, cat[ar, act, 9], cat[ar, act, 2]); t2 = torch.where(tera, torch.zeros_like(cat[ar, act, 3]), cat[ar, act, 3])
             return (t1 == self.dark) | (t2 == self.dark)
         dark_opp_act, dark_my_act = is_dark(opp_cat, opp_num, opp_act), is_dark(my_cat, my_num, my_act)
-        sgn = lambda x: torch.sign(x)
         # 같은 우선도 안의 순서를 바꾸는 도구/특성 (Showdown의 소수 우선도 +0.1 / -0.1): 먼저 = 선제공격손톱 20%, 퀵드로 30%(공격기), 후공열매(HP 1/4 이하),
         # 나중 = 뒤처지는꼬리/만복향로, 시간벌기(stall), 균사의힘(변화기). 양쪽이 같은 쪽이면 스피드로 정해짐
         def frac(cat, num, q_ab, st, item_p):                                         # st: 변화기 여부 [B,6,J] -> (먼저 확률, 나중 확률) [B,6,J]
@@ -460,8 +446,8 @@ class MatchupV7(nn.Module):
         spe_oa_c = spe_opp_c[ar, opp_act]                                           # [B,8]
         w_oa = wgt[ar, opp_act]                                                     # [B,8]
         # (1) 내 기술칸 vs 상대 활성
-        cmp_p = sgn(my_pri_eff[..., None])                                           # [B,6,4,1] 상대의 우선도 0 기술 기준
-        cmp_s = sgn(spe_my[:, :, None, None] - spe_oa_c[:, None, None, :]) * (1 - 2 * tr)[:, None, None, None]
+        cmp_p = torch.sign(my_pri_eff[..., None])                                           # [B,6,4,1] 상대의 우선도 0 기술 기준
+        cmp_s = torch.sign(spe_my[:, :, None, None] - spe_oa_c[:, None, None, :]) * (1 - 2 * tr)[:, None, None, None]
         um, lm = frac(my_cat, my_num, q_my, my_st, None)                             # [B,6,4]
         uo, lo = (x[ar, opp_act, 0][:, None, None] for x in frac(opp_cat, opp_num, q_opp, base_st, opp_order_p))      # 상대 활성 [B,1,1]
         s1 = torch.where(cmp_p != 0, cmp_p, order(um, lm, uo, lo, cmp_s))
@@ -470,8 +456,8 @@ class MatchupV7(nn.Module):
         fm_my = torch.where(my_rev & ~fail, fm_my, torch.zeros_like(fm_my)) * (my_num[..., 11:12] > 0).float()
         # (2) 상대 드러난 기술칸 vs 내 활성 (상대 각 마리의 조합 8개)
         op_pri_c = op_pri[..., None] + bits[:, 2] * op_st.float()[..., None]        # [B,6,4,8]
-        cmp_p = sgn(op_pri_c)                                                         # 내 활성의 우선도 0 기술 기준
-        cmp_s = sgn(spe_opp_c[:, :, None, :] - spe_my[ar, my_act][:, None, None, None]) * (1 - 2 * tr)[:, None, None, None]
+        cmp_p = torch.sign(op_pri_c)                                                         # 내 활성의 우선도 0 기술 기준
+        cmp_s = torch.sign(spe_opp_c[:, :, None, :] - spe_my[ar, my_act][:, None, None, None]) * (1 - 2 * tr)[:, None, None, None]
         uo2, lo2 = frac(opp_cat, opp_num, q_opp, op_st, opp_order_p)                 # [B,6,4]
         um2, lm2 = (x[ar, my_act, 0][:, None, None] for x in frac(my_cat, my_num, q_my, base_st, None))               # 내 활성 [B,1,1]
         s2 = torch.where(cmp_p != 0, cmp_p, order(uo2, lo2, um2, lm2, cmp_s))
@@ -482,4 +468,4 @@ class MatchupV7(nn.Module):
         r = lambda a, b: (torch.log2(a.clamp_min(1.0) / b.clamp_min(1.0)).clamp(-2, 2) / 2)
         spd_my = (r(spe_my[..., None], spe_oa_c[:, None, :]) * w_oa[:, None, :]).sum(-1)               # [B,6]
         spd_opp = (r(spe_opp_c, spe_my[ar, my_act][:, None, None]) * wgt).sum(-1)                      # [B,6]
-        return {"spd_my": spd_my, "spd_opp": spd_opp, "fm_my": fm_my, "fm_opp": fm_opp, "spe_my": spe_my, "spe_opp": spe_opp}
+        return {"spd_my": spd_my, "spd_opp": spd_opp, "fm_my": fm_my, "fm_opp": fm_opp}

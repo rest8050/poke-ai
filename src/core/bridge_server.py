@@ -31,7 +31,8 @@ from poke_env.battle import Battle
 from src.core.model import model_from_ckpt
 from src.core.rules import eff_move
 from src.core.player import decode_action
-from src.core.tensor_encoder import BattleTensorEncoder
+from src.core.tensor_encoder import BattleTensorEncoder, _current_weather
+from src.core.events import to_id
 
 CKPT = os.environ.get("POKEAI_CKPT", "checkpoints/supervised_v2_fp_v9.pt")      # 포인터 파일이 없을 때 쓰는 기본값
 POINTER = os.environ.get("POKEAI_POINTER", "checkpoints/CURRENT")                   # 한 줄: 체크포인트 파일 이름(포인터와 같은 폴더) 또는 경로
@@ -251,7 +252,7 @@ def _is_trickroom_move(decoded) -> bool:
 
 def _fields_have_trickroom(battle) -> bool:
     fields = getattr(battle, "fields", None) or {}
-    return any("trickroom" in re.sub(r"[^a-z0-9]", "", str(k).lower()) for k in fields)
+    return any("trickroom" in to_id(k) for k in fields)
 
 
 def avoid_redundant_trickroom(idx, probs, mask, decoded, decode_fn, trickroom_active):
@@ -279,7 +280,7 @@ def _weatherball_is_bad(battle, target) -> bool:
     """날씨 없으면(위력 반토막) 항상 나쁨. 날씨 있으면 그 날씨가 만드는 타입이 상대한테 반감(0.5배) 이하면 나쁨."""
     if target is None:
         return False  # 대상을 모르면 판단 불가 → 손대지 않음
-    w = next((re.sub(r"[^a-z0-9]", "", str(k).lower()) for k in (getattr(battle, "weather", None) or {})), "")
+    w = _current_weather(battle)
     if not w:
         return True
     return eff_move(battle, _WEATHER_BALL_TYPE.get(w, "normal"), target) <= 0.5

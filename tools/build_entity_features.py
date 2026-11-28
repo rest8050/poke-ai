@@ -10,9 +10,9 @@ import collections, json, os, re, subprocess, sys, tempfile
 import numpy as np
 sys.path.insert(0, ".")
 from sklearn.feature_extraction.text import CountVectorizer
+from src.core.events import to_id
 from src.core.model import load_vocab_sizes
 
-norm = lambda s: re.sub(r"[^a-z0-9]", "", str(s).lower())
 KINDS = {"item": "num_items", "ability": "num_abilities", "move": "num_moves"}
 
 
@@ -22,10 +22,10 @@ def pool_counts():
         for blk in t["export"].strip().split("\n\n"):
             lines = blk.split("\n")
             m = re.match(r".* @ (.+?)\s*$", lines[0])
-            if m: cnt["item"][norm(m.group(1))] += 1
+            if m: cnt["item"][to_id(m.group(1))] += 1
             for l in lines:
-                if l.startswith("Ability:"): cnt["ability"][norm(l[8:])] += 1
-                elif l.startswith("- "): cnt["move"][norm(l[2:])] += 1
+                if l.startswith("Ability:"): cnt["ability"][to_id(l[8:])] += 1
+                elif l.startswith("- "): cnt["move"][to_id(l[2:])] += 1
     return cnt
 
 
@@ -45,7 +45,7 @@ def main(out="data/entity_features.npz"):
         X = np.hstack(parts).astype(np.float32)
         table = np.zeros((n, X.shape[1]), np.float32); table[ids] = X
         seen = np.zeros(n, np.int64)
-        for e, i in zip(E, ids): seen[i] = counts[kind].get(norm(e["id"]), 0)
+        for e, i in zip(E, ids): seen[i] = counts[kind].get(to_id(e["id"]), 0)
         seen[vocab[kind]["<unk>"]] = 1  # <unk>(novel)와 <unk>+1(hidden) 행은 실제로 학습되므로 0 처리 대상에서 제외
         seen[vocab[kind]["<unk>"] + 1] = 1
         save[f"{kind}_feat"], save[f"{kind}_seen"] = table, seen

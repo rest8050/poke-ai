@@ -12,7 +12,6 @@ ponytail 근사: 유턴/볼트체인지 뒤 교체 대상, 조로아크 환영, 
 """
 import json
 import logging
-import re
 from collections import Counter, defaultdict
 
 import numpy as np
@@ -22,6 +21,7 @@ from poke_env.stats import compute_raw_stats
 
 from src.core.rules import potential
 from src.core.tensor_encoder import BattleTensorEncoder
+from src.core.events import to_id
 
 OBS_KEYS = ["my_team_cat", "my_team_num", "my_move_num", "opp_team_cat", "opp_team_num", "opp_move_num", "field_vec"]
 _LOGGER = logging.getLogger("replay_dataset")
@@ -29,10 +29,6 @@ _LOGGER.setLevel(logging.CRITICAL)
 logging.getLogger("poke-env").setLevel(logging.ERROR)  # 리플레이의 모르는 효과(Gooey 등) 경고 숨김
 _ENCODER = None
 MOVE_ID = json.load(open("data/vocab.json"))["move"]
-
-
-def _norm(x):
-    return re.sub(r"[^a-z0-9]", "", str(x).lower())
 
 
 def _key(ident):
@@ -45,7 +41,7 @@ def _hindsight(lines, side):
     nick2sp = {}
     for s in lines:
         if s[1] in ("switch", "drag", "replace") and s[2].startswith(side):
-            nick2sp[_key(s[2])] = _norm(s[3].split(",")[0])
+            nick2sp[_key(s[2])] = to_id(s[3].split(",")[0])
     info = defaultdict(lambda: {"moves": [], "item": None, "ability": None, "tera": None})
     for s in lines:
         if len(s) < 4:
@@ -54,32 +50,32 @@ def _hindsight(lines, side):
             io = _key(s[2])
             spi = nick2sp.get(io)
             if spi is not None and io.startswith(side) and info[spi]["item"] is None:
-                info[spi]["item"] = _norm(s[3])
+                info[spi]["item"] = to_id(s[3])
         owner = next((_key(x[5:]) for x in s[3:] if x.startswith("[of] ")), _key(s[2]))
         sp = nick2sp.get(owner)
         if sp is None or not owner.startswith(side):
             continue
         d = info[sp]
         if s[1] == "move" and _key(s[2]) == owner and not any(x.startswith("[from]") for x in s[4:]):
-            mid = _norm(s[3])
+            mid = to_id(s[3])
             if mid not in d["moves"] and len(d["moves"]) < 4:
                 d["moves"].append(mid)
         elif s[1] == "-ability" and d["ability"] is None:
-            d["ability"] = _norm(s[3])
+            d["ability"] = to_id(s[3])
         elif s[1] == "-terastallize":
-            d["tera"] = _norm(s[3])
+            d["tera"] = to_id(s[3])
         for x in s[3:]:
             if x.startswith("[from] item: ") and d["item"] is None:
-                d["item"] = _norm(x[len("[from] item: "):])
+                d["item"] = to_id(x[len("[from] item: "):])
             elif x.startswith("[from] ability: ") and d["ability"] is None:
-                d["ability"] = _norm(x[len("[from] ability: "):])
+                d["ability"] = to_id(x[len("[from] ability: "):])
     return info
 
 
 def _preview_mon(details, info):
     mon = Pokemon(details=details, gen=9)
     mon._max_hp = mon._current_hp = 100
-    key = _norm(details.split(",")[0])
+    key = to_id(details.split(",")[0])
     d = info.get(key)
     if d is None and "-*" in details:      # 팀 프리뷰가 폼을 숨긴 종 (Greninja-*): 팀 파일에는 폼 이름(greninjabond)으로 적혀 있을 수 있음. 한 팀에 같은 종은 하나라 접두사로 찾음
         d = next((v for k, v in info.items() if k.startswith(key)), None)
@@ -118,7 +114,7 @@ def legal_from_request(req, moves, team_species, kind):
         act = (req.get("active") or [None])[0]
         if act is None:
             return None
-        avail = {_norm(m.get("id") or m.get("move")) for m in act.get("moves", []) if not m.get("disabled") and m.get("pp", 1) != 0}
+        avail = {to_id(m.get("id") or m.get("move")) for m in act.get("moves", []) if not m.get("disabled") and m.get("pp", 1) != 0}
         for i, mid in enumerate(moves[:4]):
             if mid in avail:
                 mask[i] = True
@@ -126,9 +122,9 @@ def legal_from_request(req, moves, team_species, kind):
         trapped = bool(act.get("trapped"))
     alive = {}
     for p in req.get("side", {}).get("pokemon", []):
-        alive[_norm(p["details"].split(",")[0])] = not p["condition"].endswith("fnt") and not p.get("active")
+        alive[to_id(p["details"].split(",")[0])] = not p["condition"].endswith("fnt") and not p.get("active")
     for k, sp in enumerate(team_species[:6]):
-        sp = _norm(sp)
+        sp = to_id(sp)
         ok = alive.get(sp)
         if ok is None:                      # 폼 이름이 달라진 경우(예: 오거폰 테라 폼)는 접두사로 매칭
             ok = next((v for n, v in alive.items() if n.startswith(sp) or sp.startswith(n)), False)
@@ -157,7 +153,7 @@ def _capture(battle, kind):
         "obs": [t[0].numpy() for t in tensors[:7]], "mask": mask, "phi": potential(battle),
         "moves": moves, "team_species": [mon.species for mon in team], "tera": False, "turn": int(battle.turn), "opp_action": -1, "opp_move": 0, "own_move": 0,
         # 마스크 점검용 (제약 없는 상태 판정): 등장 직후 첫 턴 여부, 도구, 걸려 있는 효과
-        "active_info": {"first_turn": bool(active and active.first_turn), "item": _norm(active.item) if active and active.item else "",
+        "active_info": {"first_turn": bool(active and active.first_turn), "item": to_id(active.item) if active and active.item else "",
                         "effects": sorted(e.name for e in active.effects) if active else [], "n_moves": len(moves)},
     }
 
@@ -175,7 +171,7 @@ def _opp_actions(lines, opp):
         elif ev == "-terastallize":
             tera = True
         elif ev == "move" and not any(x.startswith("[from]") for x in s[4:]):
-            out[turn], done = ((2 if tera else 0), _norm(s[3])), True
+            out[turn], done = ((2 if tera else 0), to_id(s[3])), True
         elif ev == "switch":
             out[turn], done = (1, ""), True
         elif ev in ("cant", "faint"):
@@ -184,9 +180,9 @@ def _opp_actions(lines, opp):
 
 
 def _label_switch(state, details):
-    sp = _norm(details.split(",")[0])
+    sp = to_id(details.split(",")[0])
     for k, team_sp in enumerate(state["team_species"]):
-        if _norm(team_sp) == sp:
+        if to_id(team_sp) == sp:
             return 8 + k
     return None
 
@@ -230,7 +226,7 @@ def replay_to_sequence(log_text, side, gamma=0.995):
         if own and ev == "-terastallize" and pending:
             pending["tera"] = True
         elif own and ev == "move" and pending:
-            mid = _norm(s[3])
+            mid = to_id(s[3])
             if any(x.startswith("[from]") for x in s[4:]):
                 skip(pending, "from_move")
             elif mid in pending["moves"]:

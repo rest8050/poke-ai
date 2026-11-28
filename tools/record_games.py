@@ -7,7 +7,6 @@ Showdown 서버(:8000) 필요"""
 import asyncio
 import json
 import os
-import re
 import sys
 from collections import defaultdict
 
@@ -16,18 +15,15 @@ sys.path.insert(0, ROOT)
 from poke_env import AccountConfiguration, LocalhostServerConfiguration
 from poke_env.teambuilder import Teambuilder
 
+from src.core.events import to_id
 from src.core.model import model_from_ckpt
-from src.evaluation.logging_player import LoggingPlayer
+from src.core.player import LoggingPlayer
 from team_pool import RandomPoolTeambuilder
-
-
-def _id(x):
-    return re.sub(r"[^a-z0-9]", "", str(x).lower())
 
 
 def team_signature(mons):
     """[(종, 기술 집합)] 6마리 → 순서 무관 서명. 요청 JSON(우리 팀)과 풀의 export 텍스트를 같은 서명으로 맞춤"""
-    return frozenset((_id(sp), frozenset(_id(m) for m in mv)) for sp, mv in mons)
+    return frozenset((to_id(sp), frozenset(to_id(m) for m in mv)) for sp, mv in mons)
 
 
 class RecordingPlayer(LoggingPlayer):
@@ -44,6 +40,11 @@ class RecordingPlayer(LoggingPlayer):
         self.frames[tag].append("\n".join("|".join(m) for m in split_messages))  # 원본 프레임 그대로 복원 (split의 역연산)
         await super()._handle_battle_message(split_messages)
 
+    def row(self, tag, b, export):
+        """저장할 한 판. values = 턴별 학생 자신의 value (불리한 구간 필터링용)"""
+        values = [t["value"] for t in self.turn_logs.get(tag, [])]
+        return {"tag": tag, "user": self.username, "export": export, "frames": self.frames[tag], "values": values}
+
     def dump(self, path):
         n = skipped = 0
         with open(path, "w", encoding="utf-8") as f:
@@ -55,8 +56,7 @@ class RecordingPlayer(LoggingPlayer):
                 if export is None:  # 폼이 바뀌었거나 풀에 없는 팀 → 이 판은 건너뜀 (재생에서 팀 정보를 못 채움)
                     skipped += 1
                     continue
-                values = [t["value"] for t in self.turn_logs.get(tag, [])]  # 턴별 학생 자신의 value (불리한 구간 필터링용)
-                f.write(json.dumps({"tag": tag, "user": self.username, "export": export, "frames": self.frames[tag], "values": values}) + "\n")
+                f.write(json.dumps(self.row(tag, b, export)) + "\n")
                 n += 1
         print(f"{path}: {n}판 저장, {skipped}판 건너뜀(팀 매칭 실패)", flush=True)
 

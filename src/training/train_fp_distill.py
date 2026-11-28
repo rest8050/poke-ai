@@ -25,7 +25,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from src.core.model import build_model, load_compatible, save_ckpt
+from src.core.model import build_model, save_ckpt
 from src.evaluation.holdout import decision_pos
 from src.core.tensor_encoder import ENC_VERSION, MOVE_NUM_DIM
 from src.training.hidden_labels import hidden_loss, true_sets, vocab_sizes
@@ -35,13 +35,13 @@ DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 UNK = vocab_sizes()
 BELIEF_FT_LR_MULT = 0.1   # 사전학습된 세트 추정의 미세조정 학습률 배율 (배틀 상황 입력만 새로 배우면 됨)
 LR = 1e-3                 # 피크 학습률. 스윕(코사인, 학생 상태 홀드아웃 CE): 1e-3 1.5005 / 2e-3 1.4906 / 3e-3 1.4958 / 4e-3 1.5034 (표준 레시피는 1e-3)
-BATCH_BATTLES, VALUE_COEF, VAL_FRAC = 32, 0.25, 0.1
+BATCH_BATTLES, VAL_FRAC = 32, 0.1
+VALUE_COEF, PG_COEF, WEIGHT_DECAY = 0.05, 0.05, 1e-4   # 가치 손실 0.05 = main_e1~e3 레시피 (0.25보다 정책이 좋음, 11-03 comb)
 WARMUP_FRAC, LR_MIN_RATIO = 0.05, 0.05   # 학습률: 웜업(0 → lr) 후 코사인 감쇠(lr → lr x LR_MIN_RATIO). 높은 학습률에서 첫 에폭에 정책이 무너지는 충격을 웜업이, 마지막 지점의 흔들림을 감쇠가 줄임
 HIDDEN_COEF = 1.0   # 숨김정보 손실 가중치: 세트 추정 모듈 파라미터에만 닿고(입출력 detach) 기울기 클리핑도 따로라서 정책 학습과 간섭하지 않음
 KEYS = OBS_KEYS + ["action_mask", "target", "action_taken"]
 CAT_KEYS = ("my_team_cat", "opp_team_cat")   # 어휘 번호 열: 메모리에는 int16로 두고 배치를 만들 때 long으로
 Q_KEYS = ["q_mean", "q_vis"]   # 행동별 탐색 가치/방문 수 (build_fp_dataset 새 형식, 모든 파일에 있을 때만 로드): regret 계산(체크포인트 선택 기준)에 씀
-HARD_STAKES = 0.3             # --hard-weight 대상: 결정의 중요도(Q* - 최저Q)가 이 이상 (tools/regret_breakdown.py의 '중요도 >=0.3' 구간과 같음)
 Q_MIN_VIS = 100                # 이 방문 수 이상인 행동의 Q만 믿음 (tools/regret_eval.py의 기본값과 같음)
 GAMMA = 0.995  # replay_dataset.py / build_fp_dataset.py와 동일
 
@@ -57,8 +57,6 @@ def make_batches(data, offsets, idx, size, shuffle):
         lens = [offsets[j + 1] - offsets[j] for j in sel]
         # 가치 타겟 = 할인된 최종 결과 γ^(남은 턴)·(±1) → 가치 헤드가 승패 기대값(승률)을 직접 배움 (예전 저장값 value_target은 Φ를 뺀 차이값이라 안 씀)
         b["value_target"] = torch.cat([GAMMA ** torch.arange(n - 1, -1, -1, dtype=torch.float32) * float(data["outcome"][j]) for j, n in zip(sel, lens)])
-        if "teacher_value" in data:      # 교사(탐색)가 결정마다 본 승률 0~1 → ±1 척도 (build_fp_dataset로 만든 새 데이터에만 있음)
-            b["teacher_value"] = torch.from_numpy(np.concatenate([data["teacher_value"][offsets[j]:offsets[j + 1]] for j in sel])).float() * 2 - 1
         b["seq_index"] = torch.cat([torch.full((n,), s) for s, n in enumerate(lens)])
         # 히스토리 위치 = 결정 지점 번호: 라벨이 없어 빠진 결정 지점은 빈 칸으로 남아 실전(모든 결정을 이어 붙임)과 같은 번호가 됨
         b["time_index"] = torch.cat([torch.from_numpy(data["pos"][offsets[j]:offsets[j + 1]]).long() for j in sel]) if "pos" in data else torch.cat([torch.arange(n) for n in lens])
@@ -106,30 +104,18 @@ def run(model, data, offsets, idx, args, train, opt=None):
             out = {k: v.float() for k, v in out.items()}
             logp = F.log_softmax(out["policy_logits"], -1)
             ce_i = -(b["target"] * logp).sum(-1)
-            ce = ce_i.mean()                               # 기록용 정책 손실: 교사 방문 비율에 대한 소프트 CE (가중 없음)
-            w = torch.ones_like(ce_i)
+            ce = ce_i.mean()                               # 정책 손실: 교사 방문 비율에 대한 소프트 CE (가중 변형 err/cost/hard-weight는 11-16에 null이라 제거)
             if "q_mean" in b:
                 valid, gap = q_terms(b)
-                if train and args.hard_weight != 1:        # 중요한 결정(Q* - 최저Q >= HARD_STAKES)의 학습 손실 가중. 평균 가중 1로 정규화해 학습률 효과는 그대로
-                    w = torch.where(valid & (gap.max(-1).values >= HARD_STAKES), torch.full_like(w, args.hard_weight), w)
                 reg_arg = gap.gather(-1, logp.argmax(-1, keepdim=True)).squeeze(-1)              # argmax 선택의 손해 (평가/체크포인트 선택용)
-                if train and args.err_weight:              # 학생이 지금 틀리는 결정에 가중: w *= 1 + α·min(regret/0.05, 3). 현재 모델 기준(매 배치 재계산), 가중 평균 1로 정규화돼 학습률 효과 그대로
-                    w = w * (1 + args.err_weight * (reg_arg.detach() / 0.05).clamp(max=3) * valid)
-            v = F.mse_loss(out["value"].view(-1), b["value_target"])           # 기록/비교용: 항상 할인된 결과 기준
-            if args.teacher_value_mix == 0:
-                v_loss = v
-            else:
-                tv = b["teacher_value"]
-                v_loss = F.mse_loss(out["value"].view(-1), torch.where(torch.isnan(tv), b["value_target"], args.teacher_value_mix * tv + (1 - args.teacher_value_mix) * b["value_target"]))
+            v = F.mse_loss(out["value"].view(-1), b["value_target"])           # 가치 타깃 = 할인된 결과
             pg = pg_loss(logp, b, b["value_target"] - out["value"].view(-1).detach())
             hid = ce.new_zeros(())
             if "hid_move" in out:      # 상대의 숨겨진 기술/도구/특성 예측 보조 손실 (정답: 같은 배틀에서 나중에 드러난 것)
                 hid, hs = hidden_loss({"move": out["hid_move"], "item": out["hid_item"], "ability": out["hid_ability"], "stat": out["hid_stat"], "spe": out["hid_spe"]}, b, UNK)
                 tot["spe"] += hs.get("spe_acc", 0.0) * hs.get("spe_n", 0); tot["spe_n"] += hs.get("spe_n", 0)
                 tot["hid_top4"] += hs.get("move_top4", 0.0) * hs["move_n"]; tot["hid_nb"] += hs["move_n"]
-            loss = (w * ce_i).sum() / w.sum() + args.value_coef * v_loss + args.pg_coef * pg + HIDDEN_COEF * hid
-            if train and args.cost_weight and "q_mean" in b:   # 비용 민감 항: 학생 정책의 기대 regret Σπ(a)·gap(a). 동점 행동으로 새는 확률은 벌점 ~0, 해로운 행동만 벌점
-                loss = loss + args.cost_weight * ((logp.exp() * gap).sum(-1) * valid).sum() / valid.sum().clamp_min(1)
+            loss = ce + VALUE_COEF * v + PG_COEF * pg + HIDDEN_COEF * hid
         if train:
             # ponytail: --accum k면 배틀 32개를 k개로 나눠 기울기를 누적(VRAM 절약). 미세 배치를 같은 가중으로 평균(결정 수 차이는 무시), 에폭 끝의 덜 찬 묶음은 버림
             if bi % args.accum == 0:
@@ -200,8 +186,6 @@ def load(pattern):
         data[k] = out
         del first
     data["outcome"] = np.concatenate([p["outcome"] for p in parts])
-    if any("teacher_value" in p.files for p in parts):      # 교사 가치가 없는 파일(옛 형식)은 NaN → 그 결정은 할인된 결과만으로 학습
-        data["teacher_value"] = np.concatenate([p["teacher_value"] if "teacher_value" in p.files else np.full(int(p["lens"].sum()), np.nan, np.float32) for p in parts])
     # 히스토리 위치 (build_fp_dataset의 pos: 배틀 안에서 몇 번째 결정 지점인가). 옛 파일은 배틀마다 0,1,2,... (예전과 같음)
     data["pos"] = np.concatenate([decision_pos(p, p["lens"]) for p in parts]).astype(np.int32)
     lens = np.concatenate([p["lens"] for p in parts])
@@ -234,8 +218,6 @@ def split_ids(data, offsets, val_frac, seed=0):
 
 def main(args):
     data, offsets, lens, files = load(args.data)
-    if args.teacher_value_mix > 0 and "teacher_value" not in data:
-        raise SystemExit("❌ --teacher-value-mix에는 교사 가치(teacher_value)가 든 npz가 하나는 있어야 함 (build_fp_dataset.py로 만든 새 형식)")
     stored = float(data["true_ok"].mean())
     if stored < 1:      # 저장된 실제 세트가 없는 판은 반대편 시퀀스를 추정해서 찾음
         ts, ok = true_sets(data, offsets)
@@ -248,7 +230,7 @@ def main(args):
     arch = json.loads(args.arch)
     model = build_model(arch)
     need = getattr(model, "field_proj", None) and model.field_proj[0].in_features
-    if data["field_vec"].shape[1] < need:        # v6는 효과 열이 든 새 데이터가 필요 (옛 데이터는 조용히 0으로 채워져 효과 입력이 비게 됨)
+    if data["field_vec"].shape[1] < need:        # 옛 데이터는 조용히 0으로 채워져 효과 입력이 비게 됨
         raise SystemExit(f"❌ 데이터의 field_vec이 {data['field_vec'].shape[1]}칸인데 {arch['model']}는 {need}칸이 필요: src/training/build_fp_dataset.py로 데이터를 다시 만들 것")
     print(f"모델 {sum(p.numel() for p in model.parameters()) / 1e6:.2f}M 구조 {arch}")
     belief_params = [p for n, p in model.named_parameters() if n.startswith("belief.")]
@@ -261,13 +243,10 @@ def main(args):
         assert not miss.unexpected_keys and all(k.startswith("spe") for k in miss.missing_keys), miss      # 스피드 구간 헤드(spe)는 사전학습에 없음: 배틀 데이터의 실제 세트 라벨로 여기서 처음 배움
         model.belief.spe_on.fill_(1.0)       # 이 학습으로 나온 체크포인트는 스피드를 구간 확률로 계산
         print(f"  세트 추정 사전학습 가중치 로드: {pre} (학습률 x{BELIEF_FT_LR_MULT}로 미세조정)")
-    if args.init:      # 이미 학습한 체크포인트(예: v8_full)에서 이어서 학습 (세트 추정 포함 모든 가중치를 덮어씀). 구조(--arch)는 체크포인트와 같아야 함
-        load_compatible(model, torch.load(args.init, map_location="cpu"))
-        print(f"  시작 가중치: {args.init}")
     model.to(DEVICE)
     other_params = [p for n, p in model.named_parameters() if not n.startswith("belief.")]
-    groups = [{"params": other_params, "lr": args.lr}] + ([{"params": belief_params, "lr": args.lr * BELIEF_FT_LR_MULT}] if belief_params else [])
-    opt = torch.optim.AdamW(groups, weight_decay=args.weight_decay)
+    groups = [{"params": other_params, "lr": LR}] + ([{"params": belief_params, "lr": LR * BELIEF_FT_LR_MULT}] if belief_params else [])
+    opt = torch.optim.AdamW(groups, weight_decay=WEIGHT_DECAY)
     import math
     total = max(1, args.epochs * math.ceil(len(train) / BATCH_BATTLES))
     warm = int(total * WARMUP_FRAC)
@@ -300,18 +279,9 @@ def main(args):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data", default="data/fp_selfplay/ms100/fp_data*.npz", help="build_fp_dataset.py 출력 (쉼표로 여러 glob)")
+    ap.add_argument("--data", default="data/enc2/npz/*.npz", help="build_fp_dataset.py 출력 (쉼표로 여러 glob, 기본 = 학습 데이터 전체 tools/train_data.sh)")
     ap.add_argument("--out", default="checkpoints/supervised_v2_fp_next.pt")
     ap.add_argument("--arch", default='{"model":"v8","my_pos":false,"mon_moves":true,"pair_glu":32,"pair_mode":"glu"}', help="모델 구조 JSON (기본: main_e1~e3 레시피 구조)")
     ap.add_argument("--epochs", type=int, default=6)
-    ap.add_argument("--accum", type=int, default=1, help="기울기 누적 횟수: 배틀 32개를 이 수로 나눠 처리해 VRAM을 줄임 (큰 모델용, 32의 약수)")
-    ap.add_argument("--init", default="", help="시작 가중치 체크포인트 (기본: 처음부터)")
-    ap.add_argument("--lr", type=float, default=LR, help="피크 학습률 (이어서 학습할 때는 낮게)")
-    ap.add_argument("--hard-weight", type=float, default=1.0, help="중요도(Q* - 최저Q) >= 0.3인 결정의 정책 손실 가중 (1=끔). Q가 든 데이터만")
-    ap.add_argument("--err-weight", type=float, default=0.0, help="학생 argmax의 손해(regret)가 큰 결정의 정책 손실 가중 α (0=끔). Q가 든 데이터만")
-    ap.add_argument("--cost-weight", type=float, default=0.0, help="학생 정책의 기대 regret Σπ(a)·gap(a) 항의 계수 λ (0=끔). Q가 든 데이터만")
-    ap.add_argument("--weight-decay", type=float, default=1e-4, help="AdamW weight decay (기본 1e-4)")
-    ap.add_argument("--value-coef", type=float, default=VALUE_COEF, help="가치 손실 가중치 (기본 0.25). 0이면 가치 헤드는 학습 안 되니 --pg-coef 0도 같이 (PG 기준선이 가치 예측)")
-    ap.add_argument("--pg-coef", type=float, default=0.05, help="실제 승패(할인된 결과 − 가치 예측 = advantage) 기반 정책 그라디언트 보조 손실 가중치 (0=끔)")
-    ap.add_argument("--teacher-value-mix", type=float, default=0.0, help="가치 타깃 = 이 비율 x 교사 가치(탐색이 결정마다 본 승률) + 나머지 x 할인된 결과. 0=결과만 (교사 가치가 있는 새 데이터 필요)")
+    ap.add_argument("--accum", type=int, default=4, help="기울기 누적 횟수: 배틀 32개를 이 수로 나눠 처리해 VRAM을 줄임 (8GB에서 기본 모델 4, 10층 모델 8. 32의 약수)")
     main(ap.parse_args())

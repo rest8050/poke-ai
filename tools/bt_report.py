@@ -1,7 +1,6 @@
 """장부 전체(개별 판 + 이식된 집계)로 Bradley–Terry 레이팅(Elo 척도)과 95% 구간 계산.
-사용: python tools/bt_report.py [--ref v1_full_boot] [--ledger PATH] [--boot 300]
+사용: python tools/bt_report.py   (기준 v1_full_boot, 부트스트랩 300회)
 구간은 적합된 승률로 쌍별 승수를 다시 뽑아(모수적 부트스트랩) 재적합한 분포. 대전이 이어지지 않은 모델 묶음은 따로 경고"""
-import argparse
 import math
 import os
 import sys
@@ -85,15 +84,13 @@ def components(names, W):
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--ref", default="v1_full_boot"); ap.add_argument("--ledger", default=LEDGER); ap.add_argument("--boot", type=int, default=300)
-    a = ap.parse_args()
-    wins = win_table(read(a.ledger))
+    REF, BOOT = "v1_full_boot", 300      # Elo 기준 모델, 부트스트랩 횟수
+    wins = win_table(read(LEDGER))
     if not wins:
         sys.exit("장부가 비어 있음 (python tools/ledger.py backfill 로 기존 결과를 넣을 수 있음)")
-    res, names, W = fit_bt(wins, a.ref, a.boot)
+    res, names, W = fit_bt(wins, REF, BOOT)
     games = {m: int(sum(c for pair, c in wins.items() if m in pair)) for m in names}
-    print(f"{'모델':12s} {'Elo(vs ' + a.ref + ')':>16s} {'95% 구간':>18s} {'판 수':>8s}")
+    print(f"{'모델':12s} {'Elo(vs ' + REF + ')':>16s} {'95% 구간':>18s} {'판 수':>8s}")
     for m, (e, lo, hi) in sorted(res.items(), key=lambda kv: -kv[1][0]):
         print(f"{m:12s} {e:+16.1f} {f'[{lo:+.0f}, {hi:+.0f}]':>18s} {games[m]:8d}")
     groups = components(names, W)

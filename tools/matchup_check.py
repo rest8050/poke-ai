@@ -2,7 +2,7 @@
 실제 상태(홀드아웃 npz)에서 (공격 포켓몬, 공개 공격기, 방어 포켓몬)을 무작위로 뽑아 같은 입력(능력치/랭크/HP/도구/특성/상태/테라/날씨/지형/벽)을 Showdown에 주고,
 모듈의 최대 난수 데미지 비율(= 평균 난수 채널 / 0.925, 1.5 상한 미만만)과 비교한다. 상대 쪽 능력치는 모듈의 가정(종족값 -> 252노력치 무보정)을 Showdown에도 줌 = 계산식만 검증.
 변형: 0 전체 / 1 날씨·지형·벽 제외 / 2 거기에 도구 제외 -> 모듈이 어느 변형과 맞는지로 "모듈이 안 쓰는 요인"을 분리. 다단히트는 한 타 데미지끼리(모듈 값 / 타수) 비교.
-사용: python tools/matchup_check.py --set data/dagger/d7_ho.npz --n 400 --k 8"""
+사용: python tools/matchup_check.py [--set data/enc2/eval/d7_ho.npz]   (상태 N=400개, 상태당 쌍 K=8개)"""
 import argparse
 import json
 import subprocess
@@ -16,17 +16,14 @@ sys.path.insert(0, ".")
 from src.core.matchup_v7 import MatchupV7
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--set", default="data/dagger/d7_ho.npz")
-ap.add_argument("--n", type=int, default=400)
-ap.add_argument("--k", type=int, default=8)
-ap.add_argument("--seed", type=int, default=0)
-ap.add_argument("--dump", type=int, default=0, help="N번째로 어긋난 테라 쌍의 입력 전체를 출력")
+ap.add_argument("--set", default="data/enc2/eval/d7_ho.npz")
 a = ap.parse_args()
+N, K = 400, 8      # 뽑을 상태 수, 상태당 (공격, 기술, 방어) 쌍 수
 V = json.load(open("data/vocab.json", encoding="utf-8"))
 INV = {k: {i: n for n, i in V[k].items()} for k in ("species", "move", "item", "ability", "status", "type")}
 d = np.load(a.set)
-rng = np.random.RandomState(a.seed)
-rows = np.sort(rng.choice(len(d["my_team_num"]), a.n, replace=False))
+rng = np.random.RandomState(0)
+rows = np.sort(rng.choice(len(d["my_team_num"]), N, replace=False))
 T = {k: torch.tensor(d[k][rows]) for k in ("my_team_cat", "my_team_num", "my_move_num", "opp_team_cat", "opp_team_num", "opp_move_num", "field_vec")}
 mod = MatchupV7().eval()
 with torch.no_grad():
@@ -73,7 +70,7 @@ for bi, r in enumerate(rows):
                 for di in range(6):
                     if num[def_s][di, 11] > 0 and num[def_s][di, 1] < 0.5:
                         pairs.append((att_s, ai, j, def_s, di, mid))
-    for p in (pairs[i] for i in rng.permutation(len(pairs))[:a.k]):
+    for p in (pairs[i] for i in rng.permutation(len(pairs))[:K]):
         att_s, ai, j, def_s, di, mid = p
         A, Dd = mon(cat[att_s][ai], num[att_s][ai], att_s == "my"), mon(cat[def_s][di], num[def_s][di], def_s == "my")
         if A["ability"] is None or Dd["ability"] is None or not A["species"] or not Dd["species"]:
@@ -179,9 +176,6 @@ bt = np.where(tm, np.abs(mod / np.maximum(sd[:, 0], 1e-6) - 1), 0)
 for i in np.argsort(-bt)[:8]:
     m = R[i]
     print(f"  {m['att']['species']}({m['att']['ability']}) {m['move']} 타입 {m['att']['types']} 테라 {m['att']['tera']} -> {m['def']['species']}({m['def']['ability']}) 타입 {m['def']['types']} 테라 {m['def']['tera']} | 모듈 {mod[i]:.3f} SD {sd[i, 0]:.3f}")
-if a.dump:
-    i = int(np.argsort(-bt)[a.dump - 1])
-    print(json.dumps({k: R[i][k] for k in ("att", "def", "move", "wx", "tr", "sc", "side")}, ensure_ascii=False), f"모듈 {mod[i]:.4f} SD {sd[i]}")
 print("\n[면역 불일치 (SD 0인데 모듈 > 0 / 모듈 0인데 SD > 0) 기술 -> 방어 특성 개수]")
 for nm, sel in (("SD 0 / 모듈 >0", sd0 & ~m0), ("모듈 0 / SD >0", m0 & ~sd0)):
     print(f"  {nm}:", Counter(f"{R[i]['move']}->{R[i]['def']['species']}({R[i]['def']['ability']}{',' + R[i]['def']['item'] if R[i]['def']['item'] else ''})" for i in np.where(sel)[0]).most_common(14))

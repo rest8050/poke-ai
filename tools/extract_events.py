@@ -1,7 +1,7 @@
 """Foul Play 대전 기록 → 행동 사건 JSONL.gz (src/training/battle_events.py). 결과 예측기 학습과 손계산 오차 진단(tools/damage_residual_report.py)의 입력.
 자가대전이면 같은 배틀의 양쪽 start 레코드로 두 팀의 세트(노력치/성격/도구/특성)를 모두 앎. 외부 상대(poke-env 수집기)는 그쪽 세트를 모름(known=false).
 메모리: 1차로 start/end 레코드(팀/승자)만 모으고, 2차로 프로토콜을 만나는 대로 배틀 하나씩 처리해 씀 (프로토콜을 쌓아두지 않음)
-사용: python tools/extract_events.py --decisions "data/fp_selfplay/ms100/dec_*.jsonl" --out data/events/ms100.jsonl.gz [--protocols ...] [--max-battles N]
+사용: python tools/extract_events.py --decisions "data/fp_selfplay/ms100/dec_*.jsonl" --out data/events/ms100.jsonl.gz [--protocols ...]
 출력 줄: {"type": "battle", tag, users, sets, known, winner} 다음에 그 배틀의 사건들 {"type": "move"|"switch", "tag", ...}"""
 import argparse
 import glob
@@ -55,8 +55,6 @@ def main(args):
             stat["양쪽 세트 앎"] += all(header["known"].values()) and len(header["known"]) == 2
             stat["기술 사건"] += sum(e["type"] == "move" for e in events)
             stat["등장 사건"] += sum(e["type"] == "switch" for e in events)
-            if args.max_battles and stat["배틀"] >= args.max_battles:
-                break
     print(f"✅ {args.out}: {dict(stat)}")
 
 
@@ -65,5 +63,4 @@ if __name__ == "__main__":
     ap.add_argument("--decisions", required=True, help="Foul Play 결정 JSONL glob (콤마로 여러 개)")
     ap.add_argument("--protocols", default=None, help="상대편(poke-env)이 남긴 프로토콜 JSONL glob. 자가대전이면 생략")
     ap.add_argument("--out", default="data/events/events.jsonl.gz")
-    ap.add_argument("--max-battles", type=int, default=0, help="이 수만큼만 처리 (0=전부). 빠른 진단용")
     main(ap.parse_args())

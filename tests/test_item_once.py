@@ -1,5 +1,6 @@
 """도구 배율 한 번만 적용 self-check: PYTHONPATH=. python tests/test_item_once.py  (인코더는 능력치에 구애/조끼 등을 곱하지 않고 matchup_v7이 곱함)"""
-from src.core.tensor_encoder import BattleTensorEncoder, DummyBattle
+from src.core.tensor_encoder import BattleTensorEncoder
+from tests.fakes import DummyBattle
 
 E = BattleTensorEncoder(vocab_path="data/vocab.json")
 def spe(item):

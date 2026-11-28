@@ -1,12 +1,14 @@
 """학생 regret이 어떤 결정에 몰려 있나: regret_eval과 같은 정의(방문 수 >= --min-vis인 Q만 믿음)로 결정을 여러 축으로 나눠 평균 regret, 해로운 선택 비율, 전체 regret 중 몫을 낸다.
 축: 교사 선택 종류 / 판 진행(턴) / 교체 가능 벤치 수 / 강제 교체 / 결정의 중요도(Q* - 최저 Q) / 교사 확신 / 드러난 상대 기술 수(상대 정보량).
 교사 자기 일치 상한(logs/teacher_ceiling.txt, 같은 상태를 두 번 라벨링한 regret 0.0095, 몰표 결정 포함. 구간별은 logs/teacher_ceiling_stakes.txt)과 비교해 구조로 줄일 수 있는 몫이 어디인지 가늠하는 용도.
-사용: python tools/regret_breakdown.py --models v8_full --sets data/dagger/d7_ho.npz,data/dagger/d6_ho.npz,data/dagger/dg5.npz"""
+사용: python tools/regret_breakdown.py --models v8_full --sets data/enc2/eval/d7_ho.npz,data/enc2/eval/d6_ho.npz,data/enc2/eval/dg5.npz"""
 import argparse
 import os
 import sys
 
 import numpy as np
+
+MIN_VIS = 100   # 이 방문 수 이상인 행동의 Q만 믿음 (train_fp_distill.Q_MIN_VIS와 같음)
 import torch
 
 sys.path.insert(0, ".")
@@ -35,9 +37,8 @@ def axes(d, a_t, spread, conf):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--models", default="v8_full")
-    ap.add_argument("--sets", required=True)
-    ap.add_argument("--min-vis", type=float, default=100)
+    ap.add_argument("--models", default="main_e3")
+    ap.add_argument("--sets", default="data/enc2/eval/d7_ho.npz,data/enc2/eval/d6_ho.npz,data/enc2/eval/dg5.npz")
     args = ap.parse_args()
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     sets = [L.load_set(p) for p in args.sets.split(",")]
@@ -48,7 +49,7 @@ def main():
     T, M = d["target"].astype(np.float64), d["action_mask"]
     off = np.cumsum([0] + [len(s["lens"]) for s in sets])
     battle = np.concatenate([np.repeat(np.arange(len(s["lens"])), s["lens"]) + o for s, o in zip(sets, off)])
-    rel = (vis >= args.min_vis) & ~np.isnan(q) & M
+    rel = (vis >= MIN_VIS) & ~np.isnan(q) & M
     valid = (M.sum(1) >= 2) & (rel.sum(1) >= 2)
     qstar = np.where(rel, q, -np.inf).max(1)
     spread = np.where(valid, qstar - np.where(rel, q, np.inf).min(1), np.nan)

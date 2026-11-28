@@ -2,14 +2,12 @@ import torch
 import numpy as np
 import json
 import os
-import re
-from enum import Enum
 from functools import lru_cache
 from typing import Dict, Any, Tuple, List, Optional
 
 from poke_env.battle import Effect
 
-from src.core.events import SLOT_DIM, TURN_DIM
+from src.core.events import SLOT_DIM, TURN_DIM, to_id
 
 
 def effective_base_stats(pkmn, base_stats):
@@ -59,6 +57,10 @@ def extract_enum_str(val: Any) -> str:
     return s.strip().lower()
 
 
+def _norm_id(x: Any) -> str:
+    return to_id(extract_enum_str(x))
+
+
 class VocabManager:
     """
     결정론적 vocab.json 기반 문자열 -> 고유 ID 변환 매니저
@@ -101,7 +103,7 @@ class VocabManager:
         if not clean_str:
             return 0 # 0은 오직 진짜 빈 슬롯/패딩에만 할당!
             
-        norm_name = re.sub(r'[^a-z0-9]', '', clean_str)
+        norm_name = to_id(clean_str)
         if not norm_name:
             return 0
             
@@ -123,7 +125,7 @@ def get_dynamic_turns(val: Any, effect_name: str, current_turn: int, battle: Any
     if val is None or val is False or val == 0:
         return 0.0, 0.0
 
-    eff_str = re.sub(r'[^a-z0-9]', '', extract_enum_str(effect_name))
+    eff_str = _norm_id(effect_name)
 
     # 1. 무한 날씨 특수 처리 (Desolate Land, Primordial Sea, Delta Stream 등)
     if any(k in eff_str for k in ["desolateland", "primordialsea", "deltastream", "harshsunshine", "heavyrain"]):
@@ -138,34 +140,22 @@ def get_dynamic_turns(val: Any, effect_name: str, current_turn: int, battle: Any
         if hasattr(battle, "opponent_team") and battle.opponent_team:
             teams.extend(battle.opponent_team.values())
         for pkmn in teams:
-            it = extract_enum_str(getattr(pkmn, "item", None))
+            it = _norm_id(getattr(pkmn, "item", None))
             if it:
-                held_items.add(re.sub(r'[^a-z0-9]', '', it))
+                held_items.add(it)
 
     # 3. 효과별 동적 최대 지속 턴 (Max Duration) 결정
     if "terrain" not in eff_str and any(k in eff_str for k in ["sun", "sunny", "rain", "sand", "hail", "snow"]):      # "terrain" 안에 "rain"이 들어 있어 지형이 날씨 분기로 샌 버그 방지
-        if "heatrock" in held_items and "sun" in eff_str:
-            max_duration = 8.0
-        elif "damprock" in held_items and "rain" in eff_str:
-            max_duration = 8.0
-        elif "smoothrock" in held_items and "sand" in eff_str:
-            max_duration = 8.0
-        elif "icyrock" in held_items and ("hail" in eff_str or "snow" in eff_str):
-            max_duration = 8.0
-        else:
-            max_duration = 5.0
+        rock = next((r for k, r in (("sun", "heatrock"), ("rain", "damprock"), ("sand", "smoothrock"), ("hail", "icyrock"), ("snow", "icyrock")) if k in eff_str), None)
+        max_duration = 8.0 if rock in held_items else 5.0
     elif any(k in eff_str for k in ["reflect", "lightscreen", "auroraveil"]):
         max_duration = 8.0 if "lightclay" in held_items else 5.0
     elif "tailwind" in eff_str:
         max_duration = 4.0
-    elif "trickroom" in eff_str:
-        max_duration = 5.0
     elif "terrain" in eff_str:
         max_duration = 8.0 if "terrainextender" in held_items else 5.0
-    elif "safeguard" in eff_str:
-        max_duration = 5.0
     else:
-        max_duration = 5.0
+        max_duration = 5.0          # 트릭룸, 신비의부적 등
 
     if val is True:
         return 1.0, 1.0
@@ -240,10 +230,6 @@ _SELF_BOOST_EXTRA = {"curse": {"atk": 1, "def": 1, "spe": -1}, "bellydrum": {"at
                      "takeheart": {"spa": 1, "spd": 1}, "stockpile": {"def": 1, "spd": 1}}
 # ponytail: 흑안개, 길동무, 치유방울, 멸망의노래, 검은눈빛/블록(교체 봉쇄), 변신, 잠꼬대는 벡터에 표현 안 됨 → ID 임베딩에 의존
 _STATUS_SLOT = {"brn": 5, "par": 6, "psn": 7, "tox": 7, "slp": 8, "frz": 9}
-
-
-def _norm_id(x: Any) -> str:
-    return re.sub(r"[^a-z0-9]", "", extract_enum_str(x))
 
 
 def _add_boosts(vec: List[float], boosts: Optional[Dict[str, int]], chance: float, base: int) -> None:
@@ -355,7 +341,7 @@ _WEATHER_MOVE_TYPE = {
 
 
 def _current_weather(battle: Any) -> str:
-    return next((re.sub(r"[^a-z0-9]", "", str(k).lower()) for k in (getattr(battle, "weather", None) or {})), "")
+    return next((to_id(k) for k in (getattr(battle, "weather", None) or {})), "")
 
 
 def effective_move_type(battle: Any, move: Any) -> str:
@@ -421,37 +407,6 @@ def move_effectiveness(battle: Any, move: Any, defender: Any, def_ability: Optio
     return min(4.0, eff_move(battle, move_type, defender, def_ability)) / 4.0
 
 
-def _battle_has_trickroom(battle: Any) -> bool:
-    fields = getattr(battle, "fields", None) or {}
-    keys = fields if isinstance(fields, dict) else ({fields} if not isinstance(fields, (list, tuple, set)) else fields)
-    return any("trickroom" in re.sub(r'[^a-z0-9]', '', extract_enum_str(k)) for k in keys)
-
-
-def priority_speed_edge(battle: Any, move: Any, own: Any, opp: Any) -> float:
-    """
-    이 기술이 상대가 "드러낸 기술 중 최고 우선도"보다 먼저 나갈지: +1 먼저, -1 나중, 0 동률/불명.
-    실제 규칙 그대로: 우선도 등급이 다르면 스피드 무관하게 등급만으로 결정 (Thunderclap류처럼 상대가
-    실제로 그 기술을 낼지는 예측 영역이라 여기선 다루지 않음 — "상대가 쓸 수 있는 선공기가 있다"는
-    드러난 사실만 반영). 등급이 같으면 종족값 기준 스피드로 근사 비교.
-    ponytail: 스탯 랭크업/마비/추진력 등 스피드 보정은 미반영(둘 다 미보정 종족값 비교), 상대 도구는
-    반영 안 함(species_stats만) — 정밀 비교보다 "등급이 다르면 확정적으로 진다/이긴다"는 큰 신호가 핵심.
-    """
-    if move is None or opp is None:
-        return 0.0
-    my_pri = getattr(move, "priority", 0) or 0
-    opp_moves = (getattr(opp, "moves", {}) or {}).values()
-    opp_pri = max((getattr(m, "priority", 0) or 0 for m in opp_moves), default=0)
-    if my_pri != opp_pri:
-        return 1.0 if my_pri > opp_pri else -1.0
-    my_spe = (getattr(own, "base_stats", None) or {}).get("spe", 0) if own is not None else 0
-    opp_spe = (getattr(opp, "base_stats", None) or {}).get("spe", 0)
-    if _battle_has_trickroom(battle):
-        my_spe, opp_spe = -my_spe, -opp_spe
-    if my_spe == opp_spe:
-        return 0.0
-    return 1.0 if my_spe > opp_spe else -1.0
-
-
 def extract_move_features(move: Any, battle: Any = None) -> Tuple[float, float, float, float, float, float, float]:
     """
     기술(Move) 객체에서 7가지 명시적 수치 및 부가효과 피처 추출:
@@ -501,19 +456,16 @@ def extract_move_features(move: Any, battle: Any = None) -> Tuple[float, float, 
     if getattr(move, "stalling_move", False) or getattr(move, "is_protect_move", False):
         sec_val += 0.25
 
-    # 기술 타입 (electric=5, fire=2, ground=9, ... / 20.0 정규화)
-    # TYPE_NORM_MAP: 타입 문자열 → vocab ID를 직접 사용하지 않고 런타임에서 추출
-    _TYPE_MAP = {
-        "normal": 1, "fire": 2, "water": 3, "grass": 4, "electric": 5,
-        "ice": 6, "fighting": 7, "poison": 8, "ground": 9, "flying": 10,
-        "psychic": 11, "bug": 12, "rock": 13, "ghost": 14, "dragon": 15,
-        "steel": 16, "dark": 17, "fairy": 18, "stellar": 19,
-    }
+    # 기술 타입 ID / 20 (vocab과 같은 번호)
     move_type_raw = effective_move_type(battle, move) if battle is not None else extract_enum_str(getattr(move, "type", None))
     move_type_id = _TYPE_MAP.get(move_type_raw, 0)
     move_type_norm = move_type_id / 20.0
 
     return bp, acc, pp_ratio, priority, cat_val, sec_val, move_type_norm
+
+
+_TYPE_MAP = {t: i + 1 for i, t in enumerate(("normal", "fire", "water", "grass", "electric", "ice", "fighting", "poison", "ground", "flying",
+                                              "psychic", "bug", "rock", "ghost", "dragon", "steel", "dark", "fairy", "stellar"))}
 
 
 @lru_cache(maxsize=2048)
@@ -555,7 +507,7 @@ EFFECT_START = 48 + TURN_DIM
 EFFECTS = list(Effect)
 EFFECT_INDEX = {e: i for i, e in enumerate(EFFECTS)}
 # Foul Play가 직접 붙이지만 poke-env Effect에는 없는 휘발성 이름을 뒤에 덧붙임 (unburden, truant, 충전 기술의 준비 상태 등)
-_EFFECT_NAMES = [re.sub(r"[^a-z0-9]", "", e.name.lower()) for e in EFFECTS]
+_EFFECT_NAMES = [to_id(e.name) for e in EFFECTS]
 EFFECT_NAMES = _EFFECT_NAMES + [n for n in ("unburden", "truant", "solarbeam", "meteorbeam", "skyattack", "razorwind", "freezeshock", "iceburn", "skullbash",
                                             "geomancy", "dig", "dive", "fly", "bounce", "phantomforce", "shadowforce", "skydrop") if n not in set(_EFFECT_NAMES)]
 NAME_INDEX = {n: i for i, n in enumerate(EFFECT_NAMES)}
@@ -584,8 +536,35 @@ def active_effect_vec(mon: Any) -> List[float]:
     return v
 
 
+def _as_dict(x):
+    """poke-env 날씨/필드/장 컨테이너 -> {키: 값} (dict가 아니면 값 True)"""
+    return x if isinstance(x, dict) else ({x: True} if not isinstance(x, (list, tuple, set)) else {k: True for k in x})
+
+
+def _fill_mon(num, i, pkmn, dyna_turns, stats, item, ability):
+    """num[0, i]의 3~17 칸: 랭크/6, 레벨, 기믹 상태, 능력치/255(+부스트에너지), 몸무게. 반환: 테라 중인가"""
+    boosts = getattr(pkmn, "boosts", {}) or {}
+    for k, st in enumerate(("atk", "def", "spa", "spd", "spe")):
+        num[0, i, 3 + k] = boosts.get(st, 0) / 6.0
+    num[0, i, 8] = (getattr(pkmn, "level", 100) or 100) / 100.0
+    is_tera, is_dyna = getattr(pkmn, "is_terastallized", False), getattr(pkmn, "is_dynamaxed", False)
+    species = _norm_id(getattr(pkmn, "species", ""))
+    is_mega = species != "yanmega" and species.endswith(("mega", "megax", "megay"))      # 메가자리(yanmega)는 이름만 mega로 끝남
+    # 기믹 활성: 다이맥스 남은 턴/3, 테라스탈/메가진화 1
+    num[0, i, 9] = min(1.0, max(0.33, float(dyna_turns or 3) / 3.0)) if is_dyna else (1.0 if is_tera or is_mega else 0.0)
+    v = {k: stats.get(k, 0) or 0 for k in ("hp", "atk", "def", "spa", "spd", "spe")}
+    # 구애/생명의구슬/조끼/휘석 배율은 여기서 곱하지 않음: matchup_v7이 실제 능력치에 한 번만 곱함 (이중 적용 방지)
+    if _norm_id(item or "") == "boosterenergy" and _norm_id(ability or "") in ("protosynthesis", "quarkdrive"):
+        hi = max(("atk", "def", "spa", "spd", "spe"), key=v.get)
+        v[hi] *= 1.5 if hi == "spe" else 1.3
+    for k, st in enumerate(("hp", "atk", "def", "spa", "spd", "spe")):
+        num[0, i, 11 + k] = v[st] / 255.0
+    num[0, i, 17] = min(1.0, (getattr(pkmn, "weight", 0) or 0) / 500.0)
+    return is_tera
+
+
 def _sp(pkmn):
-    return re.sub(r"[^a-z0-9]", "", str(getattr(pkmn, "species", "")).lower())
+    return to_id(getattr(pkmn, "species", ""))
 
 
 def mon_ext(side, pkmn, is_active, battle, ev):
@@ -608,7 +587,7 @@ def mon_ext(side, pkmn, is_active, battle, ev):
             if entry is not None:
                 age = max(0, (getattr(battle, "turn", 0) or 0) - entry)
                 v[0], v[1] = (1.0 if age == 0 else 0.0), min(age, 10) / 10.0
-            ids = [re.sub(r"[^a-z0-9]", "", str(getattr(m, "id", ""))) for m in list((getattr(pkmn, "moves", {}) or {}).values())[:4]]
+            ids = [to_id(getattr(m, "id", "")) for m in list((getattr(pkmn, "moves", {}) or {}).values())[:4]]
             act = rev.last_action[side]
             if act is None or (act[0] == "move" and act[1] not in ids):
                 v[11] = 1.0
@@ -692,30 +671,9 @@ class BattleTensorEncoder:
             my_num[0, i, 1] = 1.0 if getattr(pkmn, "fainted", False) else 0.0
             my_num[0, i, 2] = getattr(pkmn, "current_hp_fraction", 1.0)
 
-            boosts = getattr(pkmn, "boosts", {}) or {}
-            my_num[0, i, 3] = boosts.get("atk", 0) / 6.0
-            my_num[0, i, 4] = boosts.get("def", 0) / 6.0
-            my_num[0, i, 5] = boosts.get("spa", 0) / 6.0
-            my_num[0, i, 6] = boosts.get("spd", 0) / 6.0
-            my_num[0, i, 7] = boosts.get("spe", 0) / 6.0
-            my_num[0, i, 8] = (getattr(pkmn, "level", 100) or 100) / 100.0
-
-            # 수치 슬롯 9: 현재 포켓몬 기믹 활성화 상태 (다이맥스 남은 턴/3.0, 테라스탈 1.0, 메가진화 1.0)
-            is_tera = getattr(pkmn, "is_terastallized", False)
-            is_dyna = getattr(pkmn, "is_dynamaxed", False)
-            dyna_turns = (getattr(battle, "dynamax_turns_left", None) or 3) if is_dyna else 0
-
-            clean_species = re.sub(r'[^a-z0-9]', '', extract_enum_str(getattr(pkmn, "species", "")))
-            is_mega = clean_species != "yanmega" and clean_species.endswith(("mega", "megax", "megay"))      # 메가자리(yanmega)는 이름만 mega로 끝남
-
-            if is_dyna:
-                gimmick_state = min(1.0, max(0.33, float(dyna_turns) / 3.0))
-            elif is_tera or is_mega:
-                gimmick_state = 1.0
-            else:
-                gimmick_state = 0.0
-
-            my_num[0, i, 9] = gimmick_state
+            # 내 포켓몬은 노력치/성격을 알면(실전, 혹은 FoulPlay 재생) 종족값 대신 실제 능력치를 씀
+            _fill_mon(my_num, i, pkmn, getattr(battle, "dynamax_turns_left", None), effective_base_stats(pkmn, getattr(pkmn, "base_stats", None) or {}),
+                      getattr(pkmn, "item", ""), getattr(pkmn, "ability", ""))
 
             # 수치 슬롯 10: 트레이너/포켓몬 기믹 발동 가능 여부
             can_tera = getattr(battle, "can_tera", False)
@@ -723,8 +681,7 @@ class BattleTensorEncoder:
             can_mega = getattr(battle, "can_mega_evolve", False) or getattr(battle, "can_z_move", False)
             my_num[0, i, 10] = 1.0 if (can_tera or can_dyna or can_mega) else 0.0
 
-            # 카테고리 ID (species_id 슬롯 제거, 인덱스 1씩 시프트)
-            # [0]=item, [1]=ability, [2]=type1, [3]=type2, [4]=status, [5:9]=moves
+            # 카테고리 ID: [0]=item, [1]=ability, [2]=type1, [3]=type2, [4]=status, [5:9]=moves, [9]=tera, [10]=species
             my_item, my_abil = getattr(pkmn, "item", None), getattr(pkmn, "ability", None)
             my_cat[0, i, 0] = self.vocab_mgr.slot_id("item", my_item, my_item == "unknown_item")
             my_cat[0, i, 1] = self.vocab_mgr.slot_id("ability", my_abil, not my_abil)
@@ -742,55 +699,22 @@ class BattleTensorEncoder:
                     my_m_num[0, i, m_idx, :7] = extract_move_features(move, battle)
                     my_m_num[0, i, m_idx, 7] = move_effectiveness(battle, move, opp_active_mon, opp_active_ability)
                     my_m_num[0, i, m_idx, 8:8 + MOVE_EFFECT_DIM] = move_effect_features(move_id)
-                    my_m_num[0, i, m_idx, 8 + MOVE_EFFECT_DIM] = 0.0      # 선공권 칸은 비움: matchup_v7의 fm_my/fm_opp가 랭크/마비/도구까지 넣어 계산함 (priority_speed_edge는 종족값 비교라 서로 어긋났음)
+                    # 마지막 칸(선공권)은 0으로 둠: matchup_v7의 fm_my/fm_opp가 랭크/마비/도구까지 넣어 계산함
             for m_idx in range(min(4, len(moves_dict)), 4):  # 아직 안 드러난 기술 자리
                 my_cat[0, i, 5 + m_idx] = self.vocab_mgr.slot_id("move", None, True)
             my_num[0, i, BASE_NUM + SLOT_DIM:] = mon_ext("me", pkmn, is_active, battle, ev)
-
-            # species base_stats 7개 수치화 (my_num 뒤쪽 7 슬롯: 11~17)
-            # 내 포켓몬은 노력치/성격을 알면(실전, 혹은 FoulPlay 재생) 종족값 대신 실제 능력치를 씀 → 아래 도구 배율도 그 위에 곱해짐
-            base_stats = getattr(pkmn, "base_stats", None) or {}
-            eff_stats = effective_base_stats(pkmn, base_stats)
-            hp_val = eff_stats.get("hp", 0) or 0
-            atk_val = eff_stats.get("atk", 0) or 0
-            def_val = eff_stats.get("def", 0) or 0
-            spa_val = eff_stats.get("spa", 0) or 0
-            spd_val = eff_stats.get("spd", 0) or 0
-            spe_val = eff_stats.get("spe", 0) or 0
-            
-            item_str = re.sub(r'[^a-z0-9]', '', extract_enum_str(getattr(pkmn, "item", "")))
-            ability_str = re.sub(r'[^a-z0-9]', '', extract_enum_str(getattr(pkmn, "ability", "")))
-            
-            # 구애/생명의구슬/조끼/휘석 배율은 여기서 곱하지 않음: matchup_v7이 실제 능력치에 한 번만 곱함 (이중 적용 방지)
-            if item_str == "boosterenergy" and ability_str in ["protosynthesis", "quarkdrive"]:
-                stats_dict = {"atk": atk_val, "def": def_val, "spa": spa_val, "spd": spd_val, "spe": spe_val}
-                highest = max(stats_dict, key=stats_dict.get)
-                if highest == "spe": spe_val *= 1.5
-                elif highest == "atk": atk_val *= 1.3
-                elif highest == "def": def_val *= 1.3
-                elif highest == "spa": spa_val *= 1.3
-                elif highest == "spd": spd_val *= 1.3
-
-            my_num[0, i, 11] = hp_val / 255.0
-            my_num[0, i, 12] = atk_val / 255.0
-            my_num[0, i, 13] = def_val / 255.0
-            my_num[0, i, 14] = spa_val / 255.0
-            my_num[0, i, 15] = spd_val / 255.0
-            my_num[0, i, 16] = spe_val / 255.0
-            my_num[0, i, 17] = min(1.0, (getattr(pkmn, "weight", 0) or 0) / 500.0)
 
 
         # --- B. 상대 팀 6마리 및 공개된 기술 인코딩 ---
         opp_team_list = list(battle.opponent_team.values()) if hasattr(battle, "opponent_team") else []
         n_seen = len(opp_team_list)
-        seen_species = [re.sub(r'[^a-z0-9]', '', str(getattr(p, "species", ""))) for p in opp_team_list]
+        seen_species = [_sp(p) for p in opp_team_list]
         for p in (getattr(battle, "teampreview_opponent_team", None) or []):
-            sp = re.sub(r'[^a-z0-9]', '', str(getattr(p, "species", "")))
+            sp = _sp(p)
             # ponytail: 폼 차이(프리뷰 'urshifu' vs 실제 'urshifurapidstrike')는 접두사로만 매칭
             if sp and not any(s.startswith(sp) or sp.startswith(s) for s in seen_species):
                 opp_team_list.append(p)
         opp_active = getattr(battle, "opponent_active_pokemon", None)
-        ev = battle.__dict__.get("_ev")  # 턴 사건/상대 증거 (events.py가 parse_message에서 채움)
 
         for i in range(min(6, len(opp_team_list))):
             pkmn = opp_team_list[i]
@@ -800,29 +724,6 @@ class BattleTensorEncoder:
             opp_num[0, i, 1] = 1.0 if getattr(pkmn, "fainted", False) else 0.0
             opp_num[0, i, 2] = 1.0 if i >= n_seen else getattr(pkmn, "current_hp_fraction", 1.0)   # 팀 프리뷰로만 아는 포켓몬은 만피 (교사와 같음; 예전엔 0.0이라 매치업이 항상 KO로 계산)
             
-            boosts = getattr(pkmn, "boosts", {}) or {}
-            opp_num[0, i, 3] = boosts.get("atk", 0) / 6.0
-            opp_num[0, i, 4] = boosts.get("def", 0) / 6.0
-            opp_num[0, i, 5] = boosts.get("spa", 0) / 6.0
-            opp_num[0, i, 6] = boosts.get("spd", 0) / 6.0
-            opp_num[0, i, 7] = boosts.get("spe", 0) / 6.0
-            opp_num[0, i, 8] = (getattr(pkmn, "level", 100) or 100) / 100.0
-
-            is_tera = getattr(pkmn, "is_terastallized", False)
-            is_dyna = getattr(pkmn, "is_dynamaxed", False)
-            dyna_turns = (getattr(battle, "opponent_dynamax_turns_left", None) or 3) if is_dyna else 0
-
-            clean_species = re.sub(r'[^a-z0-9]', '', extract_enum_str(getattr(pkmn, "species", "")))
-            is_mega = clean_species != "yanmega" and clean_species.endswith(("mega", "megax", "megay"))      # 메가자리(yanmega)는 이름만 mega로 끝남
-
-            if is_dyna:
-                gimmick_state = min(1.0, max(0.33, float(dyna_turns) / 3.0))
-            elif is_tera or is_mega:
-                gimmick_state = 1.0
-            else:
-                gimmick_state = 0.0
-
-            opp_num[0, i, 9] = gimmick_state
             opp_num[0, i, 10] = 0.0  # 상대 기믹 가능 여부는 모를 수 있으므로 기본값 0.0
 
             opp_num[0, i, BASE_NUM - 1] = 0.0 if i < n_seen else 1.0  # 아직 팀프리뷰로만 보임
@@ -851,43 +752,14 @@ class BattleTensorEncoder:
                     opp_m_num[0, i, m_idx, :7] = extract_move_features(move, battle)
                     opp_m_num[0, i, m_idx, 7] = move_effectiveness(battle, move, active_pkmn, my_active_ability)
                     opp_m_num[0, i, m_idx, 8:8 + MOVE_EFFECT_DIM] = move_effect_features(move_id)
-                    opp_m_num[0, i, m_idx, 8 + MOVE_EFFECT_DIM] = 0.0
             for m_idx in range(min(4, len(moves_dict)), 4):  # 아직 안 드러난 기술 자리
                 opp_cat[0, i, 5 + m_idx] = self.vocab_mgr.slot_id("move", None, True)
 
+            is_tera = _fill_mon(opp_num, i, pkmn, getattr(battle, "opponent_dynamax_turns_left", None), getattr(pkmn, "base_stats", None) or {}, item_name, ability_name)
             # 테라 타입: 이미 테라스탈했으면 type_1이 곧 테라 타입, 아니면 미공개
             tera_name = getattr(pkmn, "type_1", None) if is_tera else None
             opp_cat[0, i, 9] = self.vocab_mgr.get_id("type", tera_name)
 
-            # 상대 포켓방 base_stats
-            base_stats = getattr(pkmn, "base_stats", None) or {}
-            hp_val = base_stats.get("hp", 0)
-            atk_val = base_stats.get("atk", 0)
-            def_val = base_stats.get("def", 0)
-            spa_val = base_stats.get("spa", 0)
-            spd_val = base_stats.get("spd", 0)
-            spe_val = base_stats.get("spe", 0)
-            
-            item_str = re.sub(r'[^a-z0-9]', '', extract_enum_str(item_name or ""))
-            ability_str = re.sub(r'[^a-z0-9]', '', extract_enum_str(ability_name or ""))
-            
-            # 구애/생명의구슬/조끼/휘석 배율은 여기서 곱하지 않음: matchup_v7이 실제 능력치에 한 번만 곱함 (이중 적용 방지)
-            if item_str == "boosterenergy" and ability_str in ["protosynthesis", "quarkdrive"]:
-                stats_dict = {"atk": atk_val, "def": def_val, "spa": spa_val, "spd": spd_val, "spe": spe_val}
-                highest = max(stats_dict, key=stats_dict.get)
-                if highest == "spe": spe_val *= 1.5
-                elif highest == "atk": atk_val *= 1.3
-                elif highest == "def": def_val *= 1.3
-                elif highest == "spa": spa_val *= 1.3
-                elif highest == "spd": spd_val *= 1.3
-
-            opp_num[0, i, 11] = hp_val / 255.0
-            opp_num[0, i, 12] = atk_val / 255.0
-            opp_num[0, i, 13] = def_val / 255.0
-            opp_num[0, i, 14] = spa_val / 255.0
-            opp_num[0, i, 15] = spd_val / 255.0
-            opp_num[0, i, 16] = spe_val / 255.0
-            opp_num[0, i, 17] = min(1.0, (getattr(pkmn, "weight", 0) or 0) / 500.0)
             opp_num[0, i, BASE_NUM:BASE_NUM + SLOT_DIM] = ev.slot_vec(_sp(pkmn)) if ev else 0.0
             opp_num[0, i, BASE_NUM + SLOT_DIM:] = mon_ext("opp", pkmn, is_active, battle, ev)
 
@@ -901,9 +773,8 @@ class BattleTensorEncoder:
         # C.2 날씨 (Weather) 및 남은 턴 수 인코딩 (0~9)
         weathers = getattr(battle, "weather", None) or getattr(battle, "weathers", None)
         if weathers:
-            weather_dict = weathers if isinstance(weathers, dict) else ({weathers: True} if not isinstance(weathers, (list, tuple, set)) else {k: True for k in weathers})
-            for w_key, w_val in weather_dict.items():
-                w_str = re.sub(r'[^a-z0-9]', '', extract_enum_str(w_key))
+            for w_key, w_val in _as_dict(weathers).items():
+                w_str = _norm_id(w_key)
                 act, turns_norm = get_dynamic_turns(w_val, w_str, turn_num, battle)
                 if "sun" in w_str or "desolateland" in w_str:
                     field_vec[0, 0], field_vec[0, 1] = act, turns_norm
@@ -919,9 +790,8 @@ class BattleTensorEncoder:
         # C.3 글로벌 필드, 트릭룸, 지형 (10~19)
         fields = getattr(battle, "fields", None)
         if fields:
-            fields_dict = fields if isinstance(fields, dict) else ({fields: True} if not isinstance(fields, (list, tuple, set)) else {k: True for k in fields})
-            for f_key, f_val in fields_dict.items():
-                f_str = re.sub(r'[^a-z0-9]', '', extract_enum_str(f_key))
+            for f_key, f_val in _as_dict(fields).items():
+                f_str = _norm_id(f_key)
                 act, turns_norm = get_dynamic_turns(f_val, f_str, turn_num, battle)
                 if "trickroom" in f_str:
                     field_vec[0, 10], field_vec[0, 11] = act, turns_norm
@@ -940,9 +810,8 @@ class BattleTensorEncoder:
         def _encode_side(side_conds_data, base_idx):
             if not side_conds_data:
                 return
-            side_dict = side_conds_data if isinstance(side_conds_data, dict) else ({side_conds_data: True} if not isinstance(side_conds_data, (list, tuple, set)) else {k: True for k in side_conds_data})
-            for s_key, s_val in side_dict.items():
-                s_str = re.sub(r'[^a-z0-9]', '', extract_enum_str(s_key))
+            for s_key, s_val in _as_dict(side_conds_data).items():
+                s_str = _norm_id(s_key)
                 act, turns_norm = get_dynamic_turns(s_val, s_str, turn_num, battle)
                 if "reflect" in s_str:
                     field_vec[0, base_idx + 0], field_vec[0, base_idx + 1] = act, turns_norm
@@ -1018,102 +887,3 @@ class BattleTensorEncoder:
             torch.tensor(action_mask, dtype=torch.bool, device=self.device),
             torch.tensor(legal_mask, dtype=torch.bool, device=self.device)
         )
-
-
-# =====================================================================
-# 테스트용 파이썬 Enum 정의 (실제 poke-env 모듈 객체 구조 모사)
-# =====================================================================
-class MockPokemonType(Enum):
-    FIRE = "fire"
-    WATER = "water"
-    ELECTRIC = "electric"
-    PSYCHIC = "psychic"
-
-class MockStatus(Enum):
-    BRN = "brn"
-    PAR = "par"
-
-class MockWeather(Enum):
-    SUN = "sun"
-    SUNNYDAY = "sunnyday"
-    RAIN = "rain"
-
-
-class DummyMove:
-    def __init__(self, move_id, base_power=90, accuracy=1.0, current_pp=15, max_pp=15, move_type=None):
-        self.id = move_id
-        self.base_power = base_power
-        self.accuracy = accuracy
-        self.current_pp = current_pp
-        self.max_pp = max_pp
-        self.type = move_type  # 기술 타입 (Enum 또는 문자열)
-
-
-class DummyPokemon:
-    def __init__(self, species, item="leftovers", ability="blaze", type1=MockPokemonType.FIRE, type2=None, status=MockStatus.BRN, moves=None, hp=1.0):
-        self.species = species
-        self.item = item
-        self.ability = ability
-        self.type_1 = type1  # Enum 객체 전달!
-        self.type_2 = type2
-        self.status = status # Enum 객체 전달!
-        self.current_hp_fraction = hp
-        self.fainted = (hp <= 0)
-        self.level = 100
-        self.boosts = {"atk": 1, "spe": 2}
-        self.is_terastallized = False
-        self.moves = {m.id: m for m in (moves or [DummyMove("thunderbolt"), DummyMove("flamethrower")])}
-
-
-class DummyBattle:
-    def __init__(self):
-        # Enum 객체 및 "FIRE (pokemon type) object" 문자열 모사 포켓몬 생성
-        p1 = DummyPokemon("pikachu", item="lightball", type1=MockPokemonType.ELECTRIC, moves=[DummyMove("thunderbolt", 90, 1.0, 15, move_type=MockPokemonType.ELECTRIC), DummyMove("quickattack", 40, 1.0, 30, move_type="normal")])
-        p2 = DummyPokemon("charizard", item="heatrock", type1="FIRE (pokemon type) object", status="BRN (status) object", moves=[DummyMove("flamethrower", 90, 1.0, 15, move_type=MockPokemonType.FIRE)])
-        p3 = DummyPokemon("unknown_custom_mon", type1=MockPokemonType.WATER, hp=0.0) # 사전에 없는 포켓몬!
-        
-        self.active_pokemon = p1
-        self.team = {"pikachu": p1, "charizard": p2, "unknown_custom_mon": p3}
-        
-        opp1 = DummyPokemon("mewtwo", type1=MockPokemonType.PSYCHIC, moves=[DummyMove("psystrike", 100, 1.0, 10, move_type=MockPokemonType.PSYCHIC)])
-        self.opponent_active_pokemon = opp1
-        self.opponent_team = {"mewtwo": opp1}
-        
-        self.available_moves = [p1.moves["thunderbolt"]]
-        self.available_switches = [p2]
-        self.can_terastallize = True
-        
-        self.turn = 12
-        # poke-env 규약: 값 = 시작 턴. 쾌청 8턴 시작 → 8-(12-8)=4턴 남음 (0.5), 트릭룸 8턴 시작 → 5-4=1턴 (0.2)
-        self.weather = {MockWeather.SUNNYDAY: 8}
-        self.fields = {"trickroom": 8}
-        self.side_conditions = {"tailwind": 10, "reflect": 9}
-
-
-def main():
-    print("🧪 [Fix 검증] Enum 객체, Weather/TrickRoom 남은 턴 수, <unk> 미지 포켓몬 테스트 시작...")
-    
-    encoder = BattleTensorEncoder(vocab_path="data/vocab.json")
-    mock_battle = DummyBattle()
-    
-    tensors = encoder.encode_battle(mock_battle)
-    my_cat, my_num, my_m_num, opp_cat, opp_num, opp_m_num, field_vec, action_mask, legal_mask = tensors
-    
-    print("\n✅ 턴 카운터 및 장기 전략 필드 텐서 검증:")
-    print(f"  1. 쾌청 활성화 (field_vec[0, 0]): {field_vec[0, 0].item() == 1.0}")
-    print(f"  2. 쾌청 남은 턴 수 (4/8 = 0.5) (field_vec[0, 1]): {field_vec[0, 1].item():.4f}")
-    print(f"  3. 트릭룸 활성화 (field_vec[0, 10]): {field_vec[0, 10].item() == 1.0}")
-    print(f"  4. 트릭룸 남은 턴 수 (1/5 = 0.2) (field_vec[0, 11]): {field_vec[0, 11].item():.4f}")
-    print(f"  5. 순풍 활성화 & 남은 턴 수 (2/4 = 0.5) (field_vec[0, 26, 27]): {field_vec[0, 26].item() == 1.0}, {field_vec[0, 27].item():.4f}")
-    print(f"  6. 현재 턴 수 정규화 (12/50 = 0.24) (field_vec[0, 47]): {field_vec[0, 47].item():.4f}")
-    print(f"  7. 사전에 없는 unknown_custom_mon <unk> ID: {my_cat[0, 2, 0].item()} (0(빈슬롯)이 아니라 <unk>로 인식!)")
-    
-    assert field_vec[0, 10].item() == 1.0, "Trick Room should be active!"
-    assert abs(field_vec[0, 11].item() - 0.2) < 1e-4, f"Trick Room turns left ratio expected 0.2, got {field_vec[0, 11].item()}"
-    assert abs(field_vec[0, 1].item() - 0.5) < 1e-4, f"Sun turns left ratio expected 0.5, got {field_vec[0, 1].item()}"
-    
-    print("\n🎉 트릭룸/날씨/순풍/벽 남은 턴 수 텐서 반영 검증 완료!")
-
-
-if __name__ == "__main__":
-    main()

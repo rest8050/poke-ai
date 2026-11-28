@@ -1,8 +1,7 @@
 """사람 데이터에서 내 쪽 세트 추정(사용률 최빈값)의 대리 정확도: 로그에 드러난 도구/특성/테라를 정답으로 보고, tools/human_to_fp.py가 쓰는 사용률 순위와 비교한다.
 드러난 것만 정답이 되는 편향(예: 남은 도구는 터져야 보임)을 보정하려고, 정답을 아는 풀 팀(d7 rec의 실제 request)에도 같은 방식으로 재서 나란히 놓는다:
 풀 팀의 "드러난 부분집합" 정확도와 사람 데이터의 "드러난 부분집합" 정확도가 비슷하면 사람 팀의 추정 정확도도 풀 팀과 비슷하다고 볼 수 있다.
-사용: python tools/proxy_accuracy.py [--games 4000] [--min-rating 1400]"""
-import argparse
+사용: python tools/proxy_accuracy.py   (사람 데이터 4000판, 레이팅 1400 이상)"""
 import sys
 from collections import Counter
 
@@ -11,11 +10,12 @@ import pyarrow.parquet as pq
 sys.path.insert(0, ".")
 sys.path.insert(0, "tools")
 from fp_fidelity import degrade, load_recs, requests, species_of
-from human_to_fp import _norm, _usage
+from human_to_fp import _usage, to_id
 from src.training.replay_dataset import _hindsight
 
 FIELDS = (("item", "Items", "item"), ("ability", "Abilities", "ability"), ("tera", "Tera Types", "tera"))
 RECS = ["rec_fp_h0", "rec_fp_h1", "rec_fp_h2", "rec_mr_h0_a", "rec_mr_h0_b", "rec_mr_h1_a", "rec_mr_h1_b", "rec_mr_h2_a", "rec_mr_h2_b"]
+GAMES, MIN_RATING = 4000, 1400     # 사람 데이터: 앞쪽 판 수, 최소 레이팅
 
 
 def ranked(d):
@@ -32,7 +32,7 @@ def team_rows(lines, side):
     hind, usage, out = _hindsight(lines, side), _usage(), []
     for s in lines:
         if s[1] == "poke" and len(s) > 3 and s[2] == side:
-            sp = _norm(s[3].split(",")[0])
+            sp = to_id(s[3].split(",")[0])
             h, u = hind.get(sp, {}), usage.get(sp)
             out.append({"sp": sp, "known": u is not None, "nrev": len(h.get("moves") or []),
                         **{f: {"rev": h.get(k) or None, "rank": ranked(u.get(col)) if u else []} for f, col, k in FIELDS}})
@@ -49,7 +49,7 @@ def pool_rows():
                 p = truth.get(r["sp"])
                 if p is None:
                     continue
-                r["truth"] = {"item": _norm(p["item"]), "ability": _norm(p["baseAbility"]), "tera": _norm(p["teraType"])}
+                r["truth"] = {"item": to_id(p["item"]), "ability": to_id(p["baseAbility"]), "tera": to_id(p["teraType"])}
                 rows.append(r)
     return rows
 
@@ -100,10 +100,10 @@ def summarize(rows, truth_key):
     return out
 
 
-def main(args):
+def main():
     pool = pool_rows()
-    human, n_games = human_rows(args.games, args.min_rating)
-    for name, rows in (("풀 팀 (d7, 정답 앎)", pool), ("사람 (Metamon r%d+, %d판)" % (args.min_rating, n_games), human)):
+    human, n_games = human_rows(GAMES, MIN_RATING)
+    for name, rows in (("풀 팀 (d7, 정답 앎)", pool), ("사람 (Metamon r%d+, %d판)" % (MIN_RATING, n_games), human)):
         known = sum(r["known"] for r in rows)
         print(f"{name}: 포켓몬 {len(rows)}마리, 사용률 표에 있음 {rate(known, len(rows))}, 드러난 기술 수 평균 {sum(r['nrev'] for r in rows) / len(rows):.2f}/4")
     sp, sh = summarize(pool, True), summarize(human, False)
@@ -116,7 +116,4 @@ def main(args):
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--games", type=int, default=4000)
-    ap.add_argument("--min-rating", type=int, default=1400)
-    main(ap.parse_args())
+    main()

@@ -19,6 +19,7 @@ sys.path.insert(0, ".")
 from poke_env.data import GenData
 
 from src.core.model import STAT_SCALE, SetBelief
+from src.core.events import to_id
 from src.core.tensor_encoder import NUM_DIM, VocabManager
 
 TRAIN_POOLS = [("metamon", "data/team_pool_metamon.json", 0.5), ("randomset", "data/team_pool_randomset_train3.json", 0.2),
@@ -30,7 +31,6 @@ P_ITEM_KNOWN, P_ABILITY_KNOWN = 0.25, 0.30
 STEPS, BATCH, LR = 12000, 4096, 2e-3
 OUT = f"checkpoints/belief_{NUM_DIM}.pt"
 STAT_COEF = 0.5                              # 능력치 회귀 손실 가중 (기술 NLL ~3 대비)
-norm = lambda s: re.sub(r"[^a-z0-9]", "", s.lower())
 STATS = ["hp", "atk", "def", "spa", "spd", "spe"]
 NATURES = {"adamant": ("atk", "spa"), "bold": ("def", "atk"), "brave": ("atk", "spe"), "calm": ("spd", "atk"), "careful": ("spd", "spa"), "gentle": ("spd", "def"),
            "hasty": ("spe", "def"), "impish": ("def", "spa"), "jolly": ("spe", "spa"), "lax": ("def", "spd"), "lonely": ("atk", "def"), "mild": ("spa", "def"),
@@ -61,11 +61,11 @@ def parse_team(export, vm, dex):
         head = lines[0].split(" @ ")
         name = re.sub(r"\s*\((M|F)\)\s*$", "", head[0].strip())
         m = re.search(r"\(([^()]+)\)\s*$", name)
-        sp = norm(m.group(1) if m else name)
+        sp = to_id(m.group(1) if m else name)
         if sp not in dex:
             continue
         e = dex[sp]
-        item = vm.get_id("item", norm(head[1])) if len(head) > 1 else None   # 어휘 키는 소문자/영숫자만
+        item = vm.get_id("item", to_id(head[1])) if len(head) > 1 else None   # 어휘 키는 소문자/영숫자만
         ability = tera = nature = None
         evs, ivs = [0] * 6, [31] * 6
         moves = []
@@ -75,13 +75,13 @@ def parse_team(export, vm, dex):
                 for v, n in re.findall(r"(\d+) (HP|Atk|Def|SpA|SpD|Spe)", ln):
                     tgt[STATS.index(n.lower())] = int(v)
             elif ln.strip().endswith(" Nature"):
-                nature = norm(ln.strip()[:-len(" Nature")])
+                nature = to_id(ln.strip()[:-len(" Nature")])
             elif ln.startswith("Ability:"):
-                ability = vm.get_id("ability", norm(ln.split(":", 1)[1]))
+                ability = vm.get_id("ability", to_id(ln.split(":", 1)[1]))
             elif ln.startswith("Tera Type:"):
-                tera = vm.get_id("type", norm(ln.split(":", 1)[1]))
+                tera = vm.get_id("type", to_id(ln.split(":", 1)[1]))
             elif ln.startswith("- "):
-                mid = vm.get_id("move", norm(ln[2:]))
+                mid = vm.get_id("move", to_id(ln[2:]))
                 if mid < unk["move"] and mid not in moves:
                     moves.append(mid)
         types = [vm.get_id("type", t) for t in e["types"]][:2]

@@ -1,6 +1,6 @@
 """교사 잡음 상한: 같은 상태를 Foul Play가 두 번 라벨링했을 때 두 결과가 얼마나 다른가 (학생의 일치율/KL/regret이 어디까지 갈 수 있는지의 상한).
 한 상태를 같은 설정(300ms)으로 다시 돌린 결정기록 두 벌(--a 첫 라벨, --b 재라벨)을 (파일 이름, 배틀 태그, 턴, 강제 교체 여부)로 맞춰서 비교한다.
-지표는 학생 평가와 같은 정의: 탐색 분포(방문이 최고의 0.2배 이상인 행동만 정규화)의 argmax 일치율, KL(a||b), 상대 라벨의 행동별 가치(Q, 방문 >= --min-vis)로 잰 regret.
+지표는 학생 평가와 같은 정의: 탐색 분포(방문이 최고의 0.2배 이상인 행동만 정규화)의 argmax 일치율, KL(a||b), 상대 라벨의 행동별 가치(Q, 방문 >= MIN_VIS)로 잰 regret.
 regret은 학생 평가(regret_eval)와 같이 "한쪽 라벨의 argmax를 다른 쪽 라벨의 Q로 평가"하므로 비교 가능 (두 방향 평균).
 사용: python tools/teacher_ceiling.py --a "data/dagger/raw/d7/lab_rec_*_h*.jsonl" --b "data/dagger/raw/d7b/lab_rec_*_h*.jsonl"
 """
@@ -11,6 +11,8 @@ import sys
 from collections import defaultdict
 
 import numpy as np
+
+MIN_VIS = 100   # 이 방문 수 이상인 행동의 Q만 믿음 (train_fp_distill.Q_MIN_VIS와 같음)
 
 sys.path.insert(0, ".")
 sys.path.insert(0, "tools")
@@ -58,7 +60,6 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--a", required=True)
     ap.add_argument("--b", required=True)
-    ap.add_argument("--min-vis", type=float, default=100)
     args = ap.parse_args()
     A, B = load(args.a), load(args.b)
     keys = sorted(set(A) & set(B))
@@ -70,7 +71,7 @@ def main():
         names = sorted(set(da) | set(db))
         pa, pb = np.array([da.get(c, 0.0) for c in names]), np.array([db.get(c, 0.0) for c in names])
         a1, a2 = names[int(pa.argmax())], names[int(pb.argmax())]
-        qa, qb = qvals(A[k], args.min_vis), qvals(B[k], args.min_vis)
+        qa, qb = qvals(A[k], MIN_VIS), qvals(B[k], MIN_VIS)
         def reg(pick, q):                     # pick(한쪽 argmax)를 다른 쪽 Q로 평가. 믿을 행동이 2개 미만이거나 pick이 지원 밖이면 NaN
             return max(q.values()) - q[pick] if len(q) >= 2 and pick in q else np.nan
         r_ab, r_ba = reg(a1, qb), reg(a2, qa)

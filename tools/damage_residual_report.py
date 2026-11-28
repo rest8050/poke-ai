@@ -1,4 +1,4 @@
-"""행동 사건(tools/extract_events.py 출력)으로 모델의 손계산(Matchup과 같은 근사, src/core/damage_calc.py)이 실제 피해와 얼마나 어긋나는지
+"""행동 사건(tools/extract_events.py 출력)으로 모델의 손계산(matchup_v7과 같은 근사, src/core/rules.py의 damage)이 실제 피해와 얼마나 어긋나는지
 특성/도구/기술/날씨/필드/벽/랭크별로 집계 → 메커니즘 표에 무엇부터 넣을지, 학습된 보정(결과 예측기)이 얼마나 필요한지 판단.
 
 지표 r = ln(실제 피해 / 손계산 평균 피해). 그룹의 평균 r(편향)을 배율 exp(평균 r)로 보여줌 (1.50 = 실제가 손계산의 1.5배)
@@ -8,7 +8,7 @@
 능력치: 기본은 팀 데이터의 실제 능력치(노력치/성격, 세트를 모르는 쪽만 Matchup의 표준 가정). --stats standard면 모두 표준 가정 (노력치 추정 오차 크기 확인용)
 등장 사건: 장판 피해(스텔스록 1/8 x 바위 상성, 압정 1/8·1/6·1/4, 두꺼운부츠/매직가드/비접지 예외)와 실제 차이, 위협 발동 시 상대 랭크 변화 분포
 데이터: 종족값/기술은 poke-env(GenData 9세대), 상성표는 data/type_chart.json (Matchup과 같은 표)
-사용: python tools/damage_residual_report.py data/events/ms100.jsonl.gz [더 많은 파일] [--min-n 30] [--top 20] [--tsv out.tsv] [--stats standard]"""
+사용: python tools/damage_residual_report.py data/events/ms100.jsonl.gz [더 많은 파일] [--stats standard]   (표본 30개 이상 그룹, 구분별 상위 20개)"""
 import argparse
 import gzip
 import json
@@ -23,6 +23,7 @@ from src.training.battle_events import find_set
 MIN_OBS = 0.03
 SCREENS = {"Physical": ("reflect", "auroraveil"), "Special": ("lightscreen", "auroraveil")}
 SPIKES = {1: 1 / 8, 2: 1 / 6, 3: 1 / 4}
+MIN_N, TOP = 30, 20     # 그룹 표에 넣을 최소 표본 수, 구분별로 보여 줄 그룹 수
 
 
 def species_entry(species, sp, cache={}):
@@ -139,7 +140,7 @@ def fmt_row(name, rs):
 
 
 def main(args):
-    species, moves, chart = load_data(args.chart)
+    species, moves, chart = load_data("data/type_chart.json")
     kinds, by_group, ko, ko_miss = Counter(), defaultdict(list), Counter(), defaultdict(Counter)
     immune_miss, all_r = defaultdict(Counter), []
     haz_n, haz_err, haz_bad = 0, 0.0, defaultdict(Counter)
@@ -185,18 +186,18 @@ def main(args):
     if ko:
         print(f"KO 사건 {sum(ko.values())}개 중 손계산(최대 난수)이 KO를 예측한 비율 {ko[True] / sum(ko.values()):.0%}")
 
-    print(f"\n### 그룹별 편향 (표본 {args.min_n}개 이상, 영향 = 표본 수 × |평균 r| 순)\n")
+    print(f"\n### 그룹별 편향 (표본 {MIN_N}개 이상, 영향 = 표본 수 × |평균 r| 순)\n")
     dims = []
     for g in by_group:
         if g[0] not in dims:
             dims.append(g[0])
     for dim in dims:
-        rows = [(v, rs) for (d, v), rs in by_group.items() if d == dim and len(rs) >= args.min_n]
+        rows = [(v, rs) for (d, v), rs in by_group.items() if d == dim and len(rs) >= MIN_N]
         rows.sort(key=lambda x: -len(x[1]) * abs(sum(x[1]) / len(x[1])))
         if not rows:
             continue
         print(f"\n#### {dim}\n\n| 값 | n | 실제/손계산 | 평균 |r| | |r|>0.15 |\n|---|---|---|---|---|")
-        for v, rs in rows[:args.top]:
+        for v, rs in rows[:TOP]:
             print(fmt_row(v, rs))
 
     if ko_miss:
@@ -217,20 +218,9 @@ def main(args):
         for ab, c in sorted(intim.items(), key=lambda x: -sum(x[1].values()))[:12]:
             print(f"- {ab}: " + ", ".join(f"{k} {n}" for k, n in c.most_common(4)))
 
-    if args.tsv:
-        with open(args.tsv, "w", encoding="utf-8") as f:
-            f.write("구분\t값\tn\t편향배율\t평균abs_r\n")
-            for (dim, v), rs in sorted(by_group.items()):
-                f.write(f"{dim}\t{v}\t{len(rs)}\t{math.exp(sum(rs) / len(rs)):.4f}\t{sum(abs(r) for r in rs) / len(rs):.4f}\n")
-        print(f"\n전체 그룹 표: {args.tsv}")
-
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("events", nargs="+", help="tools/extract_events.py 출력 (.jsonl.gz)")
     ap.add_argument("--stats", choices=["true", "standard"], default="true", help="true=팀 데이터의 실제 능력치, standard=Matchup의 표준 가정")
-    ap.add_argument("--chart", default="data/type_chart.json")
-    ap.add_argument("--min-n", type=int, default=30)
-    ap.add_argument("--top", type=int, default=20)
-    ap.add_argument("--tsv", default=None)
     main(ap.parse_args())

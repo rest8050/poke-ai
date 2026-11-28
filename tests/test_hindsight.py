@@ -37,7 +37,7 @@ def synthetic():
 def against_truth():
     """정답을 아는 판(d7 rec의 실제 request)에서: 드러난 도구/특성이 진짜와 같은 비율, 드러난 기술이 실제 세트에 있는 비율"""
     from fp_fidelity import degrade, load_recs, requests, species_of
-    from human_to_fp import _norm
+    from human_to_fp import to_id
     from proxy_accuracy import RECS, parse as plog
     tot = {"item": [0, 0], "ability": [0, 0], "move": [0, 0]}
     for name in RECS:
@@ -54,10 +54,10 @@ def against_truth():
                 for f, key in (("item", "item"), ("ability", "baseAbility")):
                     if h[f]:
                         tot[f][0] += 1
-                        tot[f][1] += _norm(truth[sp][key]) == h[f]
+                        tot[f][1] += to_id(truth[sp][key]) == h[f]
                 for m in h["moves"]:
                     tot["move"][0] += 1
-                    tot["move"][1] += m in [_norm(x) for x in truth[sp]["moves"]]
+                    tot["move"][1] += m in [to_id(x) for x in truth[sp]["moves"]]
     for f, floor in (("item", 0.99), ("ability", 0.985), ("move", 0.99)):
         n, ok = tot[f]
         print(f"  {f}: {ok}/{n} = {ok / n:.4f} (기준 {floor})")

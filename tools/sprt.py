@@ -4,10 +4,11 @@
 - 차이 없음(equal): 두 로그우도비가 모두 하한 B=ln(β/(1-α)) 아래
 - 그 외: continue (더 돌려야 함)
 단일 검정의 오류율 보장은 사전에 정한 (δ, α, β)로 처음부터 이어서 본 경우에만 성립 — 장부의 옛 결과를 합쳐 보는 건 참고용.
-사용: python tools/sprt.py <a> <b> [--delta 0.03] [--alpha 0.05] [--beta 0.05] [--run RUN_ID] [--ledger PATH]"""
+사용: python tools/sprt.py <a> <b> [--run RUN_ID]"""
 import argparse
 import math
 
+DELTA, ALPHA, BETA = 0.03, 0.05, 0.05     # 대립가설 p = 0.5 ± δ, 1종/2종 오류율 (arena.py도 같은 값)
 NAMES = {"better": "후보가 낫다", "worse": "후보가 나쁘다", "equal": "차이 없음(±δ 이내)", "continue": "계속"}
 
 
@@ -32,12 +33,11 @@ if __name__ == "__main__":
     from tools.ledger import LEDGER, pair_counts, read
     ap = argparse.ArgumentParser()
     ap.add_argument("a"); ap.add_argument("b")
-    ap.add_argument("--delta", type=float, default=0.03); ap.add_argument("--alpha", type=float, default=0.05)
-    ap.add_argument("--beta", type=float, default=0.05); ap.add_argument("--run", default=None); ap.add_argument("--ledger", default=LEDGER)
+    ap.add_argument("--run", default=None)
     a = ap.parse_args()
-    rows = [r for r in read(a.ledger) if a.run is None or r.get("run") == a.run]
+    rows = [r for r in read(LEDGER) if a.run is None or r.get("run") == a.run]
     w, l, d, v = pair_counts(rows, a.a, a.b)
-    s = decide(w, l, a.delta, a.alpha, a.beta)
+    s = decide(w, l, DELTA, ALPHA, BETA)
     lo, hi = wilson(w, w + l)
     print(f"{a.a} 대 {a.b}: {w}승 {l}패 (무 {d}, 무효 {v}) 승률 {w / max(1, w + l):.1%} [95% {lo:.1%}~{hi:.1%}]")
     print(f"로그우도비 +δ {s['up']:+.2f} / -δ {s['dn']:+.2f} (경계 {s['A']:.2f} / {s['B']:.2f}) -> {NAMES[s['decision']]}")

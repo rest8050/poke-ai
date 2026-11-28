@@ -37,9 +37,7 @@ FORMAT=gen9anythinggoes bash tools/fp_selfplay.sh 4 <판수> 300 <태그> uber_t
 python src/training/build_fp_dataset.py --decisions "data/fp_selfplay/ms300/dec_sp12[abc]_*.jsonl" \
   --out data/fp_selfplay/ms300/fp_data_sp12.npz
 
-source tools/train_data.sh      # TRAIN_DATA = data/enc1/npz의 학습 파일 전부
-python src/training/train_fp_distill.py --data "$TRAIN_DATA" --accum 4 \
-  --out checkpoints/supervised_v2_fp_next.pt   # 처음부터 학습: 피크 lr 1e-3 + 웜업 5% + 코사인 감쇠, 6에폭, 구조 v8. 세트 추정은 checkpoints/belief_<NUM_DIM>.pt(pretrain_belief.py)를 불러옴
+python src/training/train_fp_distill.py --out checkpoints/supervised_v2_fp_next.pt   # 기본 = data/enc2/npz 전체, 구조 v8 레시피, 6에폭, accum 4, 피크 lr 1e-3 + 웜업 5% + 코사인, 가치 0.05. 세트 추정은 checkpoints/belief_<NUM_DIM>.pt(pretrain_belief.py)를 불러옴
 ```
 수집이 끝난 원본 결정기록(`dec_*.jsonl`)은 `python tools/compress_raw.py <폴더>`로 압축해 보관한다(해시 검증 후 원본 삭제, 약 12배 작아짐). 빌더는 같은 패턴(`dec_sp12[abc]_*.jsonl`)으로 `.gz`도 읽는다.
 npz 데이터셋은 `savez_compressed`로 저장한다(빌더·holdout 기본).
@@ -52,7 +50,7 @@ npz의 `pos`는 그 결정이 배틀의 몇 번째 결정 지점인지이고, �
 ## 5. 평가
 
 ```bash
-# 모델끼리 승률 비교 (SPRT): python tools/arena.py <새모델> <기준모델> --delta 0.03  (README 본문 '평가 체계' 참고)
+# 모델끼리 승률 비교 (SPRT): python tools/arena.py <새모델> <기준모델>  (README 본문 '평가 체계' 참고)
 ```
 
 평가는 항상 holdout(A)/rare(B)/randomset(C) 풀에만. 학습 풀(train_a*, rare_train*, randomset_train3)로 평가하지 말 것.
@@ -62,7 +60,7 @@ npz의 `pos`는 그 결정이 배틀의 몇 번째 결정 지점인지이고, �
 데이터는 build_fp_dataset이 서버 요청(`|request|`)으로 만든 합법 마스크를 쓰고, 행동 제약 효과 열(field_vec 뒤쪽 14열)도 같이 만든다. 옛 npz(마스크가 규칙 기반, 효과 열 없음)로는 v5/v6의 입력이 비어 있으니 다시 빌드할 것.
 ```bash
 # 합법성 범주(기술 4개/2~3개/1개만/교체 봉쇄) + 제약 효과 범주(도발·앵콜 등)별 교사/학생 교체 확률, 종류 KL, 총 KL, AUC와 기준 모델 대비 차이의 판 단위 부트스트랩 95% 구간
-python tools/legal_eval.py --models v8_full,v9 --base v8_full --sets sp4=data/fp_selfplay/ms100/fp_data_sp4.npz,dg5=data/enc1/eval/dg5.npz
+python tools/legal_eval.py --models v8_full,v9 --sets sp4=data/fp_selfplay/ms100/fp_data_sp4.npz,dg5=data/enc1/eval/dg5.npz
 # 필드/도구/상태 범주(트릭룸, 순풍, 벽, 날씨, 지형, 구애·증폭 도구, 마비)별 KL과 일치율을 나머지와 비교 (학습에 안 쓴 학생 상태 세트만 쓸 것)
 python tools/field_eval.py --models v9 --sets data/enc1/eval/dg5.npz,data/enc1/eval/d6_ho.npz
 # 교사 확신도(최상위 확률)별·교사 선택 종류별 KL/일치 (학생의 격차가 확신하는 결정에 몰려 있는지)
@@ -85,8 +83,8 @@ python tools/teacher_ceiling.py --a "data/dagger/raw/d7/lab_rec_*_h*.jsonl" --b 
 자가대전 기록에서 기술/등장 사건(직전 상태 → 결과)을 뽑고, 모델의 손계산(Matchup과 같은 근사)이 실제 피해와 어디서 어긋나는지 특성/도구/기술/날씨/벽/랭크별로 집계한다.
 메커니즘 표에 무엇부터 넣을지, 학습된 보정이 얼마나 필요한지를 여기서 정한다. 사건 추출은 표준 라이브러리만 써서 빠르고, 진단만 poke-env가 필요함.
 ```bash
-python tools/extract_events.py --decisions "data/fp_selfplay/ms300/dec_sp12[abc]_*.jsonl" --out data/events/sp12.jsonl.gz   # --max-battles 500 으로 빠르게 맛보기
-python tools/damage_residual_report.py data/events/sp12.jsonl.gz --min-n 30 --tsv logs/damage_residual_sp12.tsv              # --stats standard: 노력치 표준 가정과 비교
+python tools/extract_events.py --decisions "data/fp_selfplay/ms300/dec_sp12[abc]_*.jsonl" --out data/events/sp12.jsonl.gz
+python tools/damage_residual_report.py data/events/sp12.jsonl.gz              # --stats standard: 노력치 표준 가정과 비교
 ```
 읽는 법: 그룹의 "실제/손계산"이 1에서 멀고 n이 클수록 손계산이 놓친 메커니즘 (개별 |r| 0.1 안팎은 난수/HP 반올림 잡음). KO는 따로("최대 난수 손계산이 KO를 예측한 비율"), 장판 피해와 위협 발동 결과도 함께 찍힘.
 
@@ -98,7 +96,7 @@ python tools/damage_residual_report.py data/events/sp12.jsonl.gz --min-n 30 --ts
 python tools/regret_eval.py --models <기준>,<후보> --sets data/enc1/eval/d7_ho.npz,data/enc1/eval/d6_ho.npz,data/enc1/eval/dg5.npz    # 학생 상태 홀드아웃의 argmax regret (낮을수록 좋음). 옛 npz로 잰 값과는 비교 불가
 
 # 최종 (Showdown 서버는 없으면 알아서 띄움): 후보 대 기준 SPRT 대전. 결론이 나는 즉시 멈추고(δ 3%p, 상한 6000판), 풀별 판 수를 맞춘 데이터로 판정. 기록은 results/ledger.jsonl
-python tools/arena.py <후보> <기준> --delta 0.03 --cap 6000    # 이름 = checkpoints/supervised_v2_fp_<이름>.pt
+python tools/arena.py <후보> <기준> --cap 6000    # 이름 = checkpoints/supervised_v2_fp_<이름>.pt
 
 # DAgger 데이터 만들기: tools/record_games.py (학생 자가대전 기록) → foul-play/fp/replay_label.py (컨테이너에서 재생 라벨링) → build_fp_dataset.py
 ```

@@ -6,21 +6,9 @@ import os
 import tempfile
 
 import torch
+from tests.fakes import random_obs
 
 from src.core.model import build_model, model_from_ckpt, save_ckpt
-from src.core.tensor_encoder import FIELD_DIM, NUM_DIM
-
-
-def random_obs(n, gen):   # tests/test_model_v8.py와 같은 입력 생성기
-    my_cat = torch.randint(1, 8, (n, 6, 11), generator=gen)
-    opp_cat = torch.randint(1, 8, (n, 6, 11), generator=gen)
-    my_num = torch.rand(n, 6, NUM_DIM, generator=gen); my_num[:, :, 0] = 0; my_num[:, 0, 0] = 1; my_num[:, :, 1] = 0
-    opp_num = torch.rand(n, 6, NUM_DIM, generator=gen); opp_num[:, :, 0] = 0; opp_num[:, 1, 0] = 1; opp_num[:, :, 1] = 0
-    my_mv, opp_mv = torch.rand(n, 6, 4, 46, generator=gen), torch.rand(n, 6, 4, 46, generator=gen)
-    opp_num[:, 4:, 11:19] = 0
-    opp_mv[:, 4:] = 0
-    opp_mv[:, :4, 2:] = 0
-    return [my_cat, my_num, my_mv, opp_cat, opp_num, opp_mv, torch.rand(n, FIELD_DIM, generator=gen)]
 
 
 torch.manual_seed(0)

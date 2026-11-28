@@ -2,7 +2,6 @@
 로그에서 드러난 증거(기술 부분집합, 도구, 특성, 테라)로 걸러 횟수 비례 가중으로 둔다. 맞는 세트가 없으면 증거를 하나씩 풀어 간다(RELAX 순서).
 진단(python tools/set_posterior.py): 사람 로그/풀 팀에서 증거와 맞는 세트가 있는 비율, 유효 세트 수, 정답을 아는 풀 팀에서의 사후 정확도,
 사람 로그에서 드러난 값 하나를 빼고 맞히는 정확도(사용률 최빈과 비교). FP 불필요."""
-import argparse
 import json
 import sys
 import zlib
@@ -15,13 +14,14 @@ sys.path.insert(0, "tools")
 import pyarrow.parquet as pq
 
 from fp_fidelity import degrade, load_recs, requests, species_of
-from human_to_fp import CHOICE, PAD, _dex, _norm, _top, _usage, calc_stats
+from human_to_fp import CHOICE, PAD, _dex, _top, to_id, _usage, calc_stats
 from proxy_accuracy import RECS, parse
 from src.training.replay_dataset import _hindsight
 
 SETS_PATH = "C:/Users/lsh/Desktop/orcl_server/foul-play/fp/data/pkmn_sets_cache/gen9ou/pokemon_full_sets.json"
 RELAX = ((), ("tera",), ("tera", "item"), ("tera", "item", "ability"), ("tera", "item", "ability", "moves"))   # 맞는 세트가 없으면 앞에서부터 풀어 가는 증거
 _SETS = None
+GAMES, MIN_RATING = 4000, 1400     # 사람 데이터: 앞쪽 판 수, 최소 레이팅
 
 
 def sets():
@@ -87,7 +87,7 @@ def mons(lines, side):
     hind = _hindsight(lines, side)
     for s in lines:
         if s[1] == "poke" and len(s) > 3 and s[2] == side:
-            sp = _norm(s[3].split(",")[0])
+            sp = to_id(s[3].split(",")[0])
             yield sp, hind.get(sp, {})
 
 
@@ -146,13 +146,13 @@ def report_stats(name, rows):
     print(f"   맞는 세트 수 중앙 {np.median(nsets):.0f} 평균 {nsets.mean():.1f} | 유효 세트 수(1/Σw²) 중앙 {np.median(neff):.2f} 평균 {neff.mean():.2f} p90 {np.percentile(neff, 90):.2f} | 유효 세트 수 < 1.5인 비율 {(neff < 1.5).mean():.3f}")
 
 
-def main(args):
+def main():
     usage = _usage()
     pool_rows, truth_rows = [], []
     for name in RECS:
         for rec in load_recs(f"data/dagger/raw/d7/{name}.jsonl.gz"):
             log, side = degrade(rec)
-            truth = {species_of(p["details"]): {"item": _norm(p["item"]), "ability": _norm(p["baseAbility"]), "tera": _norm(p["teraType"])}
+            truth = {species_of(p["details"]): {"item": to_id(p["item"]), "ability": to_id(p["baseAbility"]), "tera": to_id(p["teraType"])}
                      for p in requests(rec)[0][1]["side"]["pokemon"]}
             for sp, h in mons(parse(log), side):
                 pool_rows.append((sp, h))
@@ -161,16 +161,16 @@ def main(args):
     t = pq.read_table("data/metamon_raw/train-00000-of-00046.parquet", columns=["rating", "log"]).to_pydict()
     human_rows, used = [], 0
     for rating, lg in zip(t["rating"], t["log"]):
-        if not str(rating).isdigit() or int(rating) < args.min_rating:
+        if not str(rating).isdigit() or int(rating) < MIN_RATING:
             continue
         lines = parse(lg)
         for side in ("p1", "p2"):
             human_rows += list(mons(lines, side))
         used += 1
-        if used >= args.games:
+        if used >= GAMES:
             break
     report_stats("풀 팀", pool_rows)
-    report_stats(f"사람 r{args.min_rating}+ {used}판", human_rows)
+    report_stats(f"사람 r{MIN_RATING}+ {used}판", human_rows)
     acc = defaultdict(list)
     for sp, h, tr in truth_rows:
         for f, v in accuracy(sp, h, tr, usage).items():
@@ -190,7 +190,4 @@ def main(args):
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--games", type=int, default=4000)
-    ap.add_argument("--min-rating", type=int, default=1400)
-    main(ap.parse_args())
+    main()

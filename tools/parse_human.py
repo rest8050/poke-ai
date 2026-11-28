@@ -16,10 +16,10 @@ import pyarrow.parquet as pq
 
 from src.training.replay_dataset import OBS_KEYS, replay_to_sequence
 
+GAMES_PER_FILE = 1000
 ap = argparse.ArgumentParser()
 ap.add_argument("--shard", type=int, default=0)
 ap.add_argument("--min-rating", type=int, default=1600)
-ap.add_argument("--games-per-file", type=int, default=1000)
 ap.add_argument("--out-dir", default="data/human")
 args = ap.parse_args()
 
@@ -27,15 +27,15 @@ src = f"data/metamon_raw/train-{args.shard:05d}-of-00046.parquet"
 t = pq.read_table(src, columns=["rating", "log"]).to_pydict()
 rows = [(int(r), lg) for r, lg in zip(t["rating"], t["log"]) if str(r).isdigit() and int(r) >= args.min_rating]
 os.makedirs(args.out_dir, exist_ok=True)
-print(f"{src}: 레이팅 {args.min_rating} 이상 {len(rows)}판 → 조각당 {args.games_per_file}판", flush=True)
+print(f"{src}: 레이팅 {args.min_rating} 이상 {len(rows)}판 → 조각당 {GAMES_PER_FILE}판", flush=True)
 
 drops, failed, t0 = Counter(), 0, time.time()
-for fi, start in enumerate(range(0, len(rows), args.games_per_file)):
+for fi, start in enumerate(range(0, len(rows), GAMES_PER_FILE)):
     path = f"{args.out_dir}/gen9ou_s{args.shard}_r{args.min_rating}_{fi:03d}.npz"
     if os.path.exists(path):
         continue
     seqs, rating, win, game, side_id = [], [], [], [], []
-    for gi, (r, lg) in enumerate(rows[start:start + args.games_per_file], start):
+    for gi, (r, lg) in enumerate(rows[start:start + GAMES_PER_FILE], start):
         for si, side in enumerate(("p1", "p2")):
             out = replay_to_sequence(lg, side)
             if out is None:

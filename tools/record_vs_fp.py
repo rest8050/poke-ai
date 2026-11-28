@@ -12,27 +12,15 @@ from poke_env import AccountConfiguration, LocalhostServerConfiguration
 
 from src.core.model import model_from_ckpt
 from team_pool import RandomPoolTeambuilder
-from tools.record_games import RecordingPlayer, team_signature
+from tools.record_games import RecordingPlayer
 
 
 class VsFpPlayer(RecordingPlayer):
-    def dump(self, path):
-        n = skipped = 0
-        with open(path, "w", encoding="utf-8") as f:
-            for tag, b in self.battles.items():
-                if not b.finished or tag not in self.frames:
-                    continue
-                sig = team_signature([(m.species, list(m.moves)) for m in b.team.values()])
-                export = self.by_sig.get(sig)
-                if export is None:
-                    skipped += 1
-                    continue
-                turns = [{"turn": t["turn"], "forced": t["forced_switch"], "chosen": t["chosen"]["name"], "p": t["chosen"]["p"],
-                          "value": t["value"], "top": [[e["name"], e["p"]] for e in t["legal"][:3]]} for t in self.turn_logs.get(tag, [])]
-                f.write(json.dumps({"tag": tag, "user": self.username, "export": export, "frames": self.frames[tag],
-                                    "values": [t["value"] for t in turns], "turns": turns, "won": bool(b.won)}) + "\n")
-                n += 1
-        print(f"{path}: {n}판 저장, {skipped}판 건너뜀(팀 매칭 실패)", flush=True)
+    def row(self, tag, b, export):
+        """+ 턴별 선택/상위 3개 확률과 승패 (패배 원인 분석용)"""
+        turns = [{"turn": t["turn"], "forced": t["forced_switch"], "chosen": t["chosen"]["name"], "p": t["chosen"]["p"],
+                  "value": t["value"], "top": [[e["name"], e["p"]] for e in t["legal"][:3]]} for t in self.turn_logs.get(tag, [])]
+        return {**super().row(tag, b, export), "turns": turns, "won": bool(b.won)}
 
 
 async def main(fp_user, n, ckpt, out, pool_path):

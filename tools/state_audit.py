@@ -3,7 +3,7 @@ A) 학생이 열을 가진 필드: 값이 같은지 (HP, 상태이상, 랭크, �
 B) 학생이 열이 없는 필드: 교사의 값이 기본값이 아닌 결정의 비율 (사이드 조건 중 열이 없는 것 등)
 C) 교사만 아는 상대 정보: 교사는 도구/특성을 아는데 학생은 숨김인 (결정, 슬롯) 쌍 (남은 추론 규칙의 몫)
 결정 단위로 센다. 인코더를 고친 뒤 이 도구를 다시 돌려 A가 맞고 B/C가 비는지 확인하는 회귀 검사로 쓴다 (워커 1개면 events.py의 추적 중 예외도 출력).
-사용: python tools/state_audit.py --probe "data/dagger/raw/d7b/st_rec_*_h*.jsonl" [--workers 8]
+사용: python tools/state_audit.py --probe "data/dagger/raw/d7b/st_rec_*_h*.jsonl"
 """
 import argparse
 import json
@@ -18,7 +18,7 @@ sys.path.insert(0, ".")
 from src.core.tensor_encoder import BASE_NUM, EXT_START, NAME_INDEX, SIDE_EXT
 from src.core.events import SLOT_DIM
 from src.training.build_fp_dataset import _states, load_jsonl
-from src.training.replay_dataset import _norm
+from src.core.events import to_id
 
 V = json.load(open("data/vocab.json", encoding="utf-8"))
 INV_MOVE = {i: k for k, i in V["move"].items()}
@@ -71,7 +71,7 @@ def collect(pattern, workers):
 
 def slot_of(cat, name):
     """종 이름 -> 학생 슬롯 번호 (cat[:,10] 종 id 기준)"""
-    sid = V["species"].get(_norm(name))
+    sid = V["species"].get(to_id(name))
     if sid is None:
         return None
     hit = np.where(cat[:, 10] == sid)[0]
@@ -91,9 +91,8 @@ def decode_last(row, ids):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--probe", required=True)
-    ap.add_argument("--workers", type=int, default=8)
     args = ap.parse_args()
-    items = collect(args.probe, args.workers)
+    items = collect(args.probe, 8)
     n = len(items)
     print(f"교사 상태 기록과 맞춘 결정 {n}개")
     match = defaultdict(lambda: [0, 0])
@@ -170,10 +169,10 @@ def main():
                 # 마지막 행동 (교사: 기술 이름 또는 "switch 종")
                 lu = s["last_used"][0]
                 got = decode_last(row, ids)
-                want = ("switch",) if lu.startswith("switch ") else (("move", _norm(lu)) if lu else None)
+                want = ("switch",) if lu.startswith("switch ") else (("move", to_id(lu)) if lu else None)
                 chk("마지막 사용 기술", got == want, (side, lu, got))
                 # 등장 후 쓴 기술
-                used_want = {_norm(x) for x in a["used_since_switch"]}
+                used_want = {to_id(x) for x in a["used_since_switch"]}
                 used_got = {INV_MOVE.get(int(ids[j]), "?") for j in range(4) if row[EXT + 12 + j] > 0.5}
                 chk("등장 후 쓴 기술", used_got == used_want, (side, sorted(used_want), sorted(used_got)))
                 # 카운터
@@ -196,7 +195,7 @@ def main():
                         chk("랭크", abs(num[i, col] * 6 - p["boosts"].get(bk, 0)) < 0.5, (side, bk, float(num[i, col] * 6), p["boosts"].get(bk, 0)))
                 if side == "user":
                     for m in p["moves"]:
-                        j = next((j for j in range(4) if int(cat[i, 5 + j]) == V["move"].get(_norm(m["name"]), -1)), None)
+                        j = next((j for j in range(4) if int(cat[i, 5 + j]) == V["move"].get(to_id(m["name"]), -1)), None)
                         if j is not None and m.get("max_pp"):
                             chk("기술 PP 비율(내 쪽)", abs(mv[i, j, 2] - m["pp"] / m["max_pp"]) < 0.05, (p["name"], m["name"], float(mv[i, j, 2]), m["pp"], m["max_pp"]))
                 else:
@@ -208,7 +207,7 @@ def main():
                             only_fp[kind][p["item"] if kind == "item" else (p["name"], p["ability"])] += 1
                             any_gap[f"{'도구' if kind == 'item' else '특성'}: 교사는 알고 학생은 숨김"] = True
                         elif known and sid != unk:
-                            ok = inv.get(sid) == _norm(p[kind])
+                            ok = inv.get(sid) == to_id(p[kind])
                             chk(f"{'도구' if kind == 'item' else '특성'} 값 (둘 다 앎)", ok, (p["name"], p[kind], inv.get(sid)))
                             if not ok:
                                 both_diff[(kind, p[kind], inv.get(sid))] += 1
@@ -233,9 +232,6 @@ def main():
     print("교사는 알고 학생은 숨김 - 특성 (종, 특성):", only_fp["ability"].most_common(10), "| 합계", sum(only_fp["ability"].values()))
     if both_diff:
         print("둘 다 아는데 값이 다른 경우:", both_diff.most_common(8))
-    if args.workers == 1:
-        import src.core.events as E
-        print("\nreveals.py 추적 예외:", sum(E.REV_ERRORS.values()), E.REV_ERRORS.most_common(5))
 
 
 if __name__ == "__main__":

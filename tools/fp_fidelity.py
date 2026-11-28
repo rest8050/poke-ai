@@ -22,7 +22,7 @@ import numpy as np
 
 sys.path.insert(0, ".")
 sys.path.insert(0, "tools")
-from human_to_fp import _norm, convert
+from human_to_fp import convert, to_id
 
 DROP = ("init", "title", "j", "l", "t:", "inactive", "inactiveoff", "c", "c:", "n", "raw", "html", "uhtml", "request")
 
@@ -89,7 +89,7 @@ def pool_groups():
         if g is None:
             continue
         for tm in json.load(open(path, encoding="utf-8-sig"))["teams"]:
-            out_k = frozenset((_norm(m.species or m.nickname), frozenset(_norm(x) for x in m.moves)) for m in Teambuilder.parse_showdown_team(tm["export"]))
+            out_k = frozenset((to_id(m.species or m.nickname), frozenset(to_id(x) for x in m.moves)) for m in Teambuilder.parse_showdown_team(tm["export"]))
             if out.get(out_k) != "사람형":
                 out[out_k] = g
     return out
@@ -101,13 +101,13 @@ def game_groups(src, names):
     pg, out = pool_groups(), {}
     for n in names:
         for rec in load_recs(os.path.join(src, n + ".jsonl.gz")):
-            k = frozenset((_norm(m.species or m.nickname), frozenset(_norm(x) for x in m.moves)) for m in Teambuilder.parse_showdown_team(rec["export"]))
+            k = frozenset((to_id(m.species or m.nickname), frozenset(to_id(x) for x in m.moves)) for m in Teambuilder.parse_showdown_team(rec["export"]))
             out[(n, rec["tag"])] = pg.get(k, "기타")
     return out
 
 
 def species_of(details):
-    return _norm(details.split(",")[0])
+    return to_id(details.split(",")[0])
 
 
 ORACLE_PARTS = ("moves", "item", "ability", "tera", "stats")
@@ -117,7 +117,7 @@ def oracle_from(rec, parts):
     """실제 팀 프리뷰 request에서 고른 세트 필드(parts)만 정답으로 뽑음 → human_to_fp.convert(oracle=)"""
     out = {}
     for p in requests(rec)[0][1]["side"]["pokemon"]:
-        o = {"moves": list(p["moves"]), "item": _norm(p["item"]), "ability": _norm(p["baseAbility"]), "tera": _norm(p["teraType"]),
+        o = {"moves": list(p["moves"]), "item": to_id(p["item"]), "ability": to_id(p["baseAbility"]), "tera": to_id(p["teraType"]),
              "stats": dict(p["stats"]), "maxhp": int(p["condition"].split("/")[1].split(" ")[0])}
         out[species_of(p["details"])] = {k: v for k, v in o.items() if k in parts or (k == "maxhp" and "stats" in parts)}
     return out
@@ -147,8 +147,8 @@ def v0_report(pairs):
             e = conv["meta"]["est"].get(species_of(p["details"]), {})
             n["mons"] += 1
             for f in ("item", "ability"):
-                n[f + "_ok"] += _norm(p[f]) == _norm(q[f])
-            n["tera_ok"] += _norm(p["teraType"]) == _norm(q["teraType"])
+                n[f + "_ok"] += to_id(p[f]) == to_id(q[f])
+            n["tera_ok"] += to_id(p["teraType"]) == to_id(q["teraType"])
             hp_real = int(p["condition"].split("/")[1].split(" ")[0])
             err["hp_rel"].append(abs(q_hp(q) - hp_real) / hp_real)
             for st in ("atk", "def", "spa", "spd", "spe"):
@@ -174,7 +174,7 @@ def v0_report(pairs):
                     err["hp_frac_err"].append(abs(hq / q_hp(q) - hr / mr))
                     n["status_ok"] += (p["condition"].split(" ")[1:] == q["condition"].split(" ")[1:])
                     n["status_n"] += 1
-                n["item_now_ok"] += _norm(p["item"]) == _norm(q["item"])
+                n["item_now_ok"] += to_id(p["item"]) == to_id(q["item"])
             if kind == "turn":
                 ma, mb_ = ra["active"][0], rb["active"][0]
                 n["turn_req"] += 1
