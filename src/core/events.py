@@ -13,22 +13,10 @@ ponytail: 날씨/벽/특성/아이템 보정과 다단히트/고정 피해기는
 import math
 import re
 from collections import Counter
-from poke_env.battle import Field, Move, MoveCategory, SideCondition, Status
 from poke_env.battle.abstract_battle import AbstractBattle
 from poke_env.battle import Field, Move, MoveCategory, SideCondition, Status, Weather
 
 
-# ===== events: 턴 사건 + 상대 포켓몬별 증거 추적 (엔진 없이 신경망이 상대 세트를 추론하게 하는 입력 특징). =====
-#
-# battle.parse_message를 한 번 감싸서 리플레이 재생 / 실전 / Foul Play 데이터 변환이 모두 같은 경로로 채움.
-# - 턴 사건 (TURN_DIM=10, field_vec 뒤에 붙음): 직전 턴에 누가 움직였고 누가 먼저였는지, 서로 준 피해(% HP), 급소/상성
-# - 도구/특성 공개와 추론, 마지막 사용 기술, 등장 후 쓴 기술, 소원/미래예지, 합성 휘발성 효과: events.py (Foul Play의 추적 규칙을 옮긴 것)
-# - 상대 슬롯별 증거 (SLOT_DIM=8, 상대 팀 수치 뒤에 붙음):
-#     공격 잔차 / 방어 잔차 = log(관측 피해 / 표준 세트 예상 피해)의 평균 → 구애/생명의구슬/노력치/내구 도구 단서
-#     속도 구간 [하한, 상한] = 행동 순서에서 얻은 "표준 대비 속도 배율" 범위 → 스카프/속도 노력치 단서
-# 상대 쪽은 표준 세트 가정(공격/스피드 노력치 252, 방어/HP 84, 성격 보정 없음), 내 쪽은 실제 능력치와 도구 (아는 값이라 잔차/구간에 섞이지 않게).
-#
-# ponytail: 날씨/벽/특성/아이템 보정과 다단히트/고정 피해기는 예상 피해에서 제외(잔차에 섞임 → 신경망이 분포로 학습).
 TURN_DIM, SLOT_DIM = 10, 8
 REV_ERRORS = Counter()    # events.py 추적 중 난 예외 (예외 문구별 횟수): 배틀은 계속 진행하되, 데이터 빌드(build_fp_dataset.py)가 예외가 난 배틀을 빼고 집계
 _FLUSH = {"move", "turn", "switch", "drag", "replace", "upkeep", "faint", "cant", "-terastallize"}
@@ -112,12 +100,9 @@ class EventTracker:
 
     def flush_attack(self):
         a, self.attack = self.attack, None
-        if not a or a["n"] != 1 or a["ko"] or a["lost"] <= 0:
+        if not a or a["n"] != 1 or a["ko"] or a["lost"] <= 0 or not a["exp"]:
             return
-        exp = a["exp"]
-        if not exp:
-            return
-        r = max(-1.5, min(1.5, math.log(a["lost"] / exp)))
+        r = max(-1.5, min(1.5, math.log(a["lost"] / a["exp"])))
         if a["side"] == "opp":  # 상대가 나를 때림 → 그 공격자의 공격 잔차
             t = self._s(_n(a["A"].species))["atk"]
         else:  # 내가 상대를 때림 → 그 방어자의 방어 잔차 (클수록 무름)
@@ -335,6 +320,7 @@ class RevealTracker:
     # ---- 메시지 처리 (poke-env의 parse_message가 끝난 뒤 호출)
     def on_message(self, battle, parts):
         kind = parts[1] if len(parts) > 1 else ""
+        sd = self._side(battle, parts[2]) if len(parts) > 2 else None
         if self.pending_boots is not None:
             if kind in _BOOTS_END:
                 self._resolve_boots(battle)
@@ -362,23 +348,15 @@ class RevealTracker:
             for s in ("me", "opp"):
                 self.wish[s] = max(0, self.wish[s] - 1)
                 self.future[s] = max(0, self.future[s] - 1)
-        elif kind == "-start" and len(parts) > 3 and "Future Sight" in parts[3]:
-            s = self._side(battle, parts[2])
-            if s:
-                self.future[s] = 3
-        elif kind == "-end" and len(parts) > 3 and ("Future Sight" in parts[3] or "Doom Desire" in parts[3]):
-            s = self._side(battle, parts[2])
-            if s:
-                self.future[s] = 0
-        elif kind == "-heal" and any("move: Wish" in p for p in parts):
-            s = self._side(battle, parts[2])
-            if s:
-                self.wish[s] = 0
-        elif kind == "-prepare" and len(parts) > 3:
-            s = self._side(battle, parts[2])
-            if s:
-                self.prep[s] = _n(parts[3])
-                self.synth[s].add(self.prep[s])
+        elif kind == "-start" and len(parts) > 3 and "Future Sight" in parts[3] and sd:
+            self.future[sd] = 3
+        elif kind == "-end" and len(parts) > 3 and ("Future Sight" in parts[3] or "Doom Desire" in parts[3]) and sd:
+            self.future[sd] = 0
+        elif kind == "-heal" and any("move: Wish" in p for p in parts) and sd:
+            self.wish[sd] = 0
+        elif kind == "-prepare" and len(parts) > 3 and sd:
+            self.prep[sd] = _n(parts[3])
+            self.synth[sd].add(self.prep[sd])
         elif kind == "-status" and len(parts) > 3:
             side, sp = self._owner(battle, parts[2])
             if side:
@@ -387,18 +365,12 @@ class RevealTracker:
             side, sp = self._owner(battle, parts[2])
             if side:
                 self.age[side].pop(sp, None)
-        elif kind == "cant" and len(parts) > 3 and parts[3] == "recharge":
-            s = self._side(battle, parts[2])
-            if s:
-                self.synth[s].discard("mustrecharge")
-        elif kind == "-mustrecharge":
-            s = self._side(battle, parts[2])
-            if s:
-                self.synth[s].add("mustrecharge")
-        elif kind == "-start" and len(parts) > 3 and parts[3] == "confusion" and "[fatigue]" in parts:
-            s = self._side(battle, parts[2])
-            if s:
-                self.synth[s].discard("lockedmove")
+        elif kind == "cant" and len(parts) > 3 and parts[3] == "recharge" and sd:
+            self.synth[sd].discard("mustrecharge")
+        elif kind == "-mustrecharge" and sd:
+            self.synth[sd].add("mustrecharge")
+        elif kind == "-start" and len(parts) > 3 and parts[3] == "confusion" and "[fatigue]" in parts and sd:
+            self.synth[sd].discard("lockedmove")
         for s in ("me", "opp"):                                     # 다음 교체 때 비교할 HP
             mon = self._mon(battle, s)
             if mon is not None:
@@ -446,7 +418,6 @@ class RevealTracker:
         if a and a["status"] == "tox":
             a["age"] = 0                                               # 맹독 카운터는 교체하면 처음부터
         if side == "opp":
-            mon = self._mon(battle, "opp")
             self.pending_boots = {"sp": sp, "lines": [], "status": mon.status if mon else None}
 
     def _move(self, battle, parts):
@@ -474,10 +445,7 @@ class RevealTracker:
             locked = ((Move(mv, gen=9).entry.get("self") or {}).get("volatileStatus")) == "lockedmove"
         except Exception:
             locked = False
-        if locked:
-            self.synth[side].add("lockedmove")
-        else:
-            self.synth[side].discard("lockedmove")
+        (self.synth[side].add if locked else self.synth[side].discard)("lockedmove")
         if side == "opp":
             if prev and prev[0] == sp and prev[1] != mv:                # 같은 등장 중 서로 다른 기술 -> 구애 도구가 아님
                 self.can_choice[sp] = False
@@ -516,7 +484,7 @@ class RevealTracker:
     @staticmethod
     def _known_item_by_species(battle, side, sp):
         """poke-env가 이미 아는 도구 (Foul Play의 UNKNOWN_ITEM이 아닌 경우)"""
-        mon = battle.active_pokemon if side == "me" else battle.opponent_active_pokemon
+        mon = RevealTracker._mon(battle, side)
         return mon is not None and _n(mon.species) == sp and mon.item not in (None, "", "unknown_item")
 
     # ---- 돌격 부츠 추론 (Foul Play check_heavydutyboots): 교체 직후 줄들에서 장판 피해/상태/끈끈이가 없으면

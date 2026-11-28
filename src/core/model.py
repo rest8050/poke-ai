@@ -4,7 +4,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 import json
 import os
-import warnings
 
 import numpy as np
 
@@ -13,27 +12,9 @@ from src.core.tensor_encoder import EFFECT_DIM, EFFECT_START, FIELD_DIM, MOVE_EF
 
 
 def load_vocab_sizes(vocab_path: str = "data/vocab.json"):
-    defaults = {
-        "num_species": 1500,
-        "num_moves": 1050,
-        "num_items": 700,
-        "num_abilities": 400,
-        "num_types": 30,
-        "num_statuses": 16
-    }
-    if os.path.exists(vocab_path):
-        try:
-            with open(vocab_path, "r", encoding="utf-8") as f:
-                vocab = json.load(f)
-                defaults["num_species"] = len(vocab.get("species", {})) + 50
-                defaults["num_moves"] = len(vocab.get("move", {})) + 50
-                defaults["num_items"] = len(vocab.get("item", {})) + 50
-                defaults["num_abilities"] = len(vocab.get("ability", {})) + 50
-                defaults["num_types"] = len(vocab.get("type", {})) + 10
-                defaults["num_statuses"] = len(vocab.get("status", {})) + 8
-        except Exception:
-            pass
-    return defaults
+    v = json.load(open(vocab_path, encoding="utf-8"))
+    return {"num_moves": len(v["move"]) + 50, "num_items": len(v["item"]) + 50, "num_abilities": len(v["ability"]) + 50,
+            "num_types": len(v["type"]) + 10, "num_statuses": len(v["status"]) + 8}
 
 
 def load_compatible(model: nn.Module, state: dict):
@@ -63,72 +44,33 @@ def load_compatible(model: nn.Module, state: dict):
 
 
 class MoveEncoderBlock(nn.Module):
-    """
-    기술 임베딩(48d)과 기술 수치 데이터를 결합하는 인코더 (GELU)
-    수치 46d: 위력, 명중률, PP비율, 우선도, 분류, 부가효과(구), 기술타입, 상대 액티브에게 실제 배율,
-             + 부가효과 벡터 37칸 + 선공권 우열 1칸 (tensor_encoder.MOVE_EFFECT_NAMES). 새 피처는 항상 끝에 추가.
-    """
-    def __init__(self, move_dim: int = 48, move_num_dim: int = 46):
+    """기술 임베딩 48 + 기술 수치 MOVE_NUM_DIM -> 48 (GELU MLP)"""
+    def __init__(self, move_dim: int = 48, move_num_dim: int = MOVE_NUM_DIM):
         super().__init__()
-        self.fc = nn.Sequential(
-            nn.Linear(move_dim + move_num_dim, 64),
-            nn.GELU(),
-            nn.Linear(64, move_dim)
-        )
+        self.fc = nn.Sequential(nn.Linear(move_dim + move_num_dim, 64), nn.GELU(), nn.Linear(64, move_dim))
 
     def forward(self, move_embs, move_numerics):
-        # move_embs: [B, 4, 48], move_numerics: [B, 4, 46]
-        combined = torch.cat([move_embs, move_numerics], dim=-1) # [B, 4, 94]
-        out = self.fc(combined) # [B, 4, 48]
-        return out
+        return self.fc(torch.cat([move_embs, move_numerics], dim=-1))
 
 
 # 히스토리 트랜스포머의 턴 위치 임베딩 크기 (그 이상 긴 배틀은 마지막 위치로 고정)
 MAX_TURNS = 256
 
-# 스탯 기반 종(Species) 인코딩 차원
-SPECIES_STAT_DIM = 7  # hp, atk, def, spa, spd, spe, weight (각 정규화)
-
-
 class PokemonEmbeddingLayer(nn.Module):
-    """
-    스탯 수치 기반 종(Species) 인코딩 레이어.
-    기존 nn.Embedding(ID 룩업) 방식 대신 base_stats 7개 수치를 Linear로 투영하여
-    처음 보는 포켓몬에도 범용적으로 대응할 수 있도록 개선.
-    """
-    def __init__(self, 
-                 vocab_path: str = "data/vocab.json",
-                 species_dim: int = 64,
-                 move_dim: int = 48,
-                 item_dim: int = 32,
-                 ability_dim: int = 32,
-                 type_dim: int = 16,
-                 status_dim: int = 8,
-                 feature_path: str = "data/entity_features.npz"):
+    """포켓몬 토큰용 임베딩 표: 종족값 7개(hp/atk/def/spa/spd/spe/weight 정규화) 투영 + 기술/도구/특성/타입/상태 ID 임베딩.
+    도구/특성/기술은 설명문 기반 고정 특징 표(tools/build_entity_features.py)의 투영을 더해 미등장 개체도 표현 (투영은 0으로 시작)"""
+    def __init__(self, vocab_path: str = "data/vocab.json", feature_path: str = "data/entity_features.npz",
+                 species_dim=64, move_dim=48, item_dim=32, ability_dim=32, type_dim=16, status_dim=8):
         super().__init__()
-        
         sizes = load_vocab_sizes(vocab_path)
-
-        # [핵심 변경] species_embed(ID룩업) → species_proj(스탯 수치 투영)
-        # hp/255, atk/255, def/255, spa/255, spd/255, spe/255, weight/500 → 64d
-        self.species_proj = nn.Sequential(
-            nn.Linear(SPECIES_STAT_DIM, species_dim),
-            nn.LayerNorm(species_dim),
-            nn.GELU()
-        )
+        self.species_proj = nn.Sequential(nn.Linear(7, species_dim), nn.LayerNorm(species_dim), nn.GELU())
         self.move_embed = nn.Embedding(sizes["num_moves"], move_dim, padding_idx=0)
         self.item_embed = nn.Embedding(sizes["num_items"], item_dim, padding_idx=0)
         self.ability_embed = nn.Embedding(sizes["num_abilities"], ability_dim, padding_idx=0)
         self.type_embed = nn.Embedding(sizes["num_types"], type_dim, padding_idx=0)
         self.status_embed = nn.Embedding(sizes["num_statuses"], status_dim, padding_idx=0)
-        
-        # MoveEncoderBlock 연결
         self.move_encoder = MoveEncoderBlock(move_dim=move_dim)
-
-        # 도구/특성/기술의 설명문 기반 고정 특징 표 (tools/build_entity_features.py) → 미등장 개체도 효과로 표현
-        # 투영은 0으로 시작 → 기존 체크포인트의 동작이 처음엔 그대로
-        with open(vocab_path, "r", encoding="utf-8") as f:
-            _v = json.load(f)
+        _v = json.load(open(vocab_path, encoding="utf-8"))
         self.unk = {k: _v[k]["<unk>"] for k in ("item", "ability", "move")}
         self.has_feat = os.path.exists(feature_path)
         if self.has_feat:
@@ -141,32 +83,16 @@ class PokemonEmbeddingLayer(nn.Module):
                 nn.init.zeros_(proj.weight); nn.init.zeros_(proj.bias)
                 setattr(self, f"{kind}_proj", proj)
 
+    def _table(self, kind):
+        """임베딩 표 전체 [V, D] = embed.weight + proj(feat)"""
+        w = getattr(self, f"{kind}_embed").weight
+        return w + getattr(self, f"{kind}_proj")(getattr(self, f"{kind}_feat")) if self.has_feat else w
+
     def _emb(self, kind, ids):
         e = getattr(self, f"{kind}_embed")(ids)
         if not self.has_feat:
             return e
         return e + getattr(self, f"{kind}_proj")(getattr(self, f"{kind}_feat")[ids])
-
-    def forward(self, species_stats, item_id, ability_id, type1_id, type2_id, status_id, move_ids, move_numerics):
-        """
-        species_stats: [B, 7] float (hp/255, atk/255, def/255, spa/255, spd/255, spe/255, weight/500)
-        move_ids: [B, 4]
-        move_numerics: [B, 4, 46]
-        """
-        sp_emb = self.species_proj(species_stats)  # [B, 64]
-        it_emb = self._emb("item", item_id)          # [B, 32]
-        ab_emb = self._emb("ability", ability_id)    # [B, 32]
-        t1_emb = self.type_embed(type1_id)         # [B, 16]
-        t2_emb = self.type_embed(type2_id)         # [B, 16]
-        st_emb = self.status_embed(status_id)      # [B, 8]
-        
-        # 기술 임베딩 + 수치 인코딩 결합
-        raw_mv_emb = self._emb("move", move_ids)                        # [B, 4, 48]
-        encoded_mv_emb = self.move_encoder(raw_mv_emb, move_numerics) # [B, 4, 48]
-        mv_emb_flat = encoded_mv_emb.view(encoded_mv_emb.size(0), -1) # [B, 192]
-        
-        cat_features = torch.cat([sp_emb, it_emb, ab_emb, t1_emb, t2_emb, st_emb, mv_emb_flat], dim=-1)
-        return cat_features # [B, 360]
 
 
 # ===== belief: 상대 세트 추정(belief) 모듈: 상대 포켓몬의 숨겨진 기술/도구/특성을 예측. 종 ID는 여기에서만 쓰임(트렁크에는 안 들어감). =====
@@ -195,7 +121,7 @@ class SetBelief(nn.Module):
     출력: {"move","item","ability"} 로짓 [B,6,V] (숨은 기술/도구/특성 분포), "stat" [B,6,6] (노력치/성격이 정하는 능력치 배율 exp(STAT_SCALE x stat), 순서 hp/atk/def/spa/spd/spe,
     기준은 매치업의 표준 가정 = 252노력치/무보정). 팀 데이터로 사전학습하면 배틀 상황 입력(ctx)은 기본값이라 미세조정에서 처음 배움. stat은 팀 데이터에만 정답이 있어 배틀 학습에서는 손실이 없음"""
 
-    def __init__(self, vocab_path="data/vocab.json", species_dim=32, hidden=256, species_dropout=0.3, num_dim=NUM_DIM):
+    def __init__(self, vocab_path="data/vocab.json", species_dim=32, hidden=256, species_dropout=0.3):
         super().__init__()
         vv = json.load(open(vocab_path, encoding="utf-8"))
         self.unk_species = vv["species"]["<unk>"]
@@ -209,7 +135,7 @@ class SetBelief(nn.Module):
         self.item_emb = nn.Embedding(vv["item"]["<unk>"] + 2, 32)
         self.ability_emb = nn.Embedding(vv["ability"]["<unk>"] + 2, 32)
         self.move_emb = nn.Embedding(vv["move"]["<unk>"] + 2, 48)
-        self.num_dim = num_dim                                       # 입력 수치 폭: v6는 옛 27, 새 모델은 인코더의 NUM_DIM
+        self.num_dim = num_dim = NUM_DIM                             # 입력 수치 폭 (사전학습 체크포인트 이름 belief_<폭>.pt)
         in_dim = species_dim + 32 + 3 * 16 + 32 + 32 + 48 + 1 + (11 + num_dim - 18)
         self.net = nn.Sequential(nn.Linear(in_dim, hidden), nn.LayerNorm(hidden), nn.GELU(), nn.Linear(hidden, hidden), nn.GELU())
         self.move = nn.Linear(hidden, vv["move"]["<unk>"] + 2)       # id 0..unk+1
@@ -302,7 +228,6 @@ class EntityPokemonNetV8(nn.Module):
             self.cfg["pair_glu"], self.cfg["pair_mode"] = pair_glu, pair_mode
             self.pair = nn.ModuleList([PairGLU(d_model, pair_glu, n_heads) for _ in range(n_layers)])
         d = self.d = d_model
-        field_dim = FIELD_DIM
         self.n_heads = n_heads
         self.latent_dim = latent_dim
         pos = torch.ones(12) if my_pos else torch.tensor([0.0] * 6 + [1.0] * 6)       # 내 쪽 슬롯/기술 칸 순서는 임의(팀 export 순서)라서 끌 수 있음. 상대 쪽 순서는 공개된 순서라 정보가 있어 유지
@@ -315,7 +240,7 @@ class EntityPokemonNetV8(nn.Module):
         self.hid_proj = nn.Linear(1 + MOVE_NUM_DIM + 48, d)                 # 후보 기술 혼합(확률 합, 수치, 임베딩) -> 상대 포켓몬 토큰
         self.mon_proj = nn.Sequential(nn.Linear(BASE_IN + MON_X + 1 + 1, d), nn.LayerNorm(d))      # + 공개된 기술 수 + 교체 가능 플래그
         self.move_proj = nn.Sequential(nn.Linear(142 + MV_EXTRA + 1, d), nn.LayerNorm(d))          # + 사용 가능 플래그
-        self.field_proj = nn.Sequential(nn.Linear(field_dim, d), nn.GELU(), nn.Linear(d, 3 * d))
+        self.field_proj = nn.Sequential(nn.Linear(FIELD_DIM, d), nn.GELU(), nn.Linear(d, 3 * d))
         self.cls = nn.Parameter(torch.zeros(1, 1, d))
         self.role_emb, self.side_emb, self.slot_emb = nn.Embedding(4, d), nn.Embedding(2, d), nn.Embedding(6, d)
         self.mslot_emb, self.act_emb, self.fld_emb = nn.Embedding(4, d), nn.Embedding(2, d), nn.Embedding(3, d)
@@ -323,20 +248,19 @@ class EntityPokemonNetV8(nn.Module):
                                                                 batch_first=True, norm_first=True) for _ in range(n_layers)])
         self.norm = nn.LayerNorm(d)
         # 층별 어텐션 편향: 입력 4채널(배율, 데미지, KO, 공격기) -> 헤드별 값 / 숨은 기술 위협 2채널 -> 헤드별 값. 작게 시작
-        n_bias = n_layers
-        self.bias_def = nn.ModuleList([nn.Linear(4, n_heads) for _ in range(n_bias)])
-        self.bias_off = nn.ModuleList([nn.Linear(4, n_heads) for _ in range(n_bias)])
-        self.bias_hid = nn.ModuleList([nn.Linear(2, n_heads) for _ in range(n_bias)])
+        self.bias_def = nn.ModuleList([nn.Linear(4, n_heads) for _ in range(n_layers)])
+        self.bias_off = nn.ModuleList([nn.Linear(4, n_heads) for _ in range(n_layers)])
+        self.bias_hid = nn.ModuleList([nn.Linear(2, n_heads) for _ in range(n_layers)])
         for lin in list(self.bias_def) + list(self.bias_off) + list(self.bias_hid):
             nn.init.normal_(lin.weight, std=0.5)
             nn.init.zeros_(lin.bias)
-        self.turn_proj = nn.Linear(3 * d + field_dim, history_dim)
+        self.turn_proj = nn.Linear(3 * d + FIELD_DIM, history_dim)
         self.turn_pos = nn.Embedding(MAX_TURNS, history_dim)
         hl = nn.TransformerEncoderLayer(history_dim, 4, history_dim * 2, dropout=0.0, activation="gelu", batch_first=True, norm_first=True)
         self.history_seq = nn.TransformerEncoder(hl, hist_layers, enable_nested_tensor=False)
         self.history_out = nn.Linear(history_dim, history_dim)
         fuse_in = history_dim + G_DIM + 3 * d
-        self.fusion =nn.Sequential(nn.Linear(fuse_in, latent_dim * 2), nn.LayerNorm(latent_dim * 2), nn.GELU(), nn.Dropout(0.1),
+        self.fusion = nn.Sequential(nn.Linear(fuse_in, latent_dim * 2), nn.LayerNorm(latent_dim * 2), nn.GELU(), nn.Dropout(0.1),
                                     nn.Linear(latent_dim * 2, latent_dim), nn.LayerNorm(latent_dim), nn.GELU())
         self.move_score = nn.Sequential(nn.Linear(latent_dim + 2 * d, head_width), nn.GELU(), nn.Linear(head_width, 2))
         self.switch_score = nn.Sequential(nn.Linear(latent_dim + d + CAND_N + G_DIM + 1, head_width), nn.GELU(), nn.Linear(head_width, 1))
@@ -427,9 +351,7 @@ class EntityPokemonNetV8(nn.Module):
         표는 embed.weight + proj(feat)"""
         E = self.embeddings
         e = E._emb(kind, ids).view(B, 12, -1)
-        w = getattr(E, f"{kind}_embed").weight
-        if E.has_feat:
-            w = w + getattr(E, f"{kind}_proj")(getattr(E, f"{kind}_feat"))
+        w = E._table(kind)
         hidden = (ids.view(B, 12)[:, 6:] == E.unk[kind] + 1)[..., None]
         expected = (q @ w[: q.size(-1)].to(q.dtype)).to(e.dtype)
         return torch.cat([e[:, :6], torch.where(hidden, expected, e[:, 6:])], 1).view(B * 12, -1)
@@ -564,9 +486,8 @@ class EntityPokemonNetV8(nn.Module):
         lp_switch = F.log_softmax(detail.masked_fill(~self.is_switch, -1e9), -1)
         policy_logits = torch.where(self.is_switch, lp_type[:, 1:2] + lp_switch, lp_type[:, 0:1] + lp_move)
         bl = enc["belief_logits"]
-        out = {"policy_logits": policy_logits, "latent": latent, "value": self.value_head(latent),
-               "hid_move": bl["move"], "hid_item": bl["item"], "hid_ability": bl["ability"], "hid_stat": bl["stat"], "hid_spe": bl["spe"]}
-        return out
+        return {"policy_logits": policy_logits, "latent": latent, "value": self.value_head(latent),
+                "hid_move": bl["move"], "hid_item": bl["item"], "hid_ability": bl["ability"], "hid_stat": bl["stat"], "hid_spe": bl["spe"]}
 
     def forward(self, my_team_cat, my_team_num, my_move_num, opp_team_cat, opp_team_num, opp_move_num, field_vec,
                 history_state=None, action_mask=None, legal_mask=None):
@@ -584,26 +505,17 @@ class EntityPokemonNetV8(nn.Module):
         T = int(time_index.max().item()) + 1
         turn_seq = tv.new_zeros(n_seq, T, tv.size(-1))
         turn_seq[seq_index, time_index] = tv
-        out = self._heads(enc, self._history(turn_seq)[seq_index, time_index], action_mask)
-        return out
+        return self._heads(enc, self._history(turn_seq)[seq_index, time_index], action_mask)
 
-    def get_action(self, my_team_cat, my_team_num, my_move_num, 
-                   opp_team_cat, opp_team_num, opp_move_num, 
+    def get_action(self, my_team_cat, my_team_num, my_move_num, opp_team_cat, opp_team_num, opp_move_num,
                    field_vec, history_state=None, action_mask=None, legal_mask=None):
         """legal_mask: 서버 요청 기반 순수 합법 마스크 (입력 특징용), action_mask는 로짓 마스킹용"""
         self.eval()
         with torch.no_grad():
-            res = self.forward(my_team_cat, my_team_num, my_move_num,
-                               opp_team_cat, opp_team_num, opp_move_num, 
+            res = self.forward(my_team_cat, my_team_num, my_move_num, opp_team_cat, opp_team_num, opp_move_num,
                                field_vec, history_state, action_mask, legal_mask)
-        
-            p_logits = res["policy_logits"]
-            p_probs = F.softmax(p_logits, dim=-1)
-            action_idx = torch.argmax(p_probs, dim=-1).item()
-        
-            val = res["value"].item()
-        
-        return action_idx, p_probs, val, res["history_state"]
+            probs = F.softmax(res["policy_logits"], dim=-1)
+        return probs.argmax(-1).item(), probs, res["value"].item(), res["history_state"]
 
 
 def build_model(cfg: dict) -> nn.Module:
@@ -623,17 +535,7 @@ def save_ckpt(model: nn.Module, path: str):
 
 
 def model_from_ckpt(path: str, map_location="cpu") -> nn.Module:
-    """체크포인트 옆 .cfg.json이 있으면 그 구조로, 없으면 기본 구조로 모델을 만들어 가중치 로드.
-    cfg.json 없는 체크포인트(예: team_cross 이전의 all11)는 지금 기본 구조로 지어지는데, 그 체크포인트에
-    없는 새 모듈(team_cross 등)은 load_compatible이 무작위로 남겨둠 — h2h/eval/KL 기준(ref)으로 이걸
-    그대로 쓰면 "학습된 척하는 무작위 조각"이 섞여 들어가는 사고가 난 적 있어 경고를 남김."""
-    cfg_path = path + ".cfg.json"
-    has_cfg = os.path.exists(cfg_path)
-    cfg = json.load(open(cfg_path, encoding="utf-8")) if has_cfg else {}
-    if not has_cfg:
-        print(f"  ⚠️ {path}에 .cfg.json 없음 → 기본 구조로 생성. 이 체크포인트가 모르는 새 모듈(예: team_cross)은 "
-              f"무작위로 남습니다 — 기준/비교 모델로 쓴다면 cfg.json 있는(구조가 맞는) 체크포인트를 쓰세요.")
-    model = build_model(cfg)
+    """<path>.cfg.json의 구조로 모델을 만들어 가중치 로드"""
+    model = build_model(json.load(open(path + ".cfg.json", encoding="utf-8")))
     load_compatible(model, torch.load(path, map_location=map_location))
     return model
-
