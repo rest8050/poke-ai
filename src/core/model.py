@@ -47,7 +47,9 @@ class PokemonEmbeddingLayer(nn.Module):
         self.status_embed = nn.Embedding(sizes["num_statuses"], status_dim, padding_idx=0)
 
         self.move_encoder = MoveEncoderBlock(move_dim=move_dim)
-        self.unk = {k: unk_id(k, vocab_path) for k in ("item", "ability", "move")}
+        
+        # 상대의 아직 안 드러난 도구/특성 칸의 id (= <unk> + 1): 세트 추정 기대 임베딩으로 바꿀 대상
+        self.hidden_ids = {"item": unk_id("item", vocab_path) + 1, "ability": unk_id("ability", vocab_path) + 1}
         
         z = np.load(feature_path)
         for kind, dim in (("item", item_dim), ("ability", ability_dim), ("move", move_dim)):
@@ -328,7 +330,7 @@ class EntityPokemonNetV8(nn.Module):
         E = self.embeddings
         e = E._emb(kind, ids).view(B, 12, -1)
         w = E._table(kind)
-        hidden = (ids.view(B, 12)[:, 6:] == E.unk[kind] + 1)[..., None]
+        hidden = (ids.view(B, 12)[:, 6:] == E.hidden_ids[kind])[..., None]
         expected = (q @ w[: q.size(-1)].to(q.dtype)).to(e.dtype)
         return torch.cat([e[:, :6], torch.where(hidden, expected, e[:, 6:])], 1).view(B * 12, -1)
 
