@@ -17,32 +17,6 @@ def load_vocab_sizes(vocab_path: str = "data/vocab.json"):
             "num_types": len(v["type"]) + 10, "num_statuses": len(v["status"]) + 8}
 
 
-def load_compatible(model: nn.Module, state: dict):
-    """
-    체크포인트 부분 로드.
-    - shape가 같으면 그대로 복사
-    - 입력 열만 늘어난 2D weight(끝에 새 피처를 붙인 Linear)는 기존 열 복사 + 새 열 0
-      → 새 피처가 처음엔 무시되어 기존 정책이 그대로 유지되고, 학습하며 점차 사용
-    return: (확장된 키, 버려진 키)
-    """
-    own = model.state_dict()
-    expanded, skipped = [], []
-    for k, v in state.items():
-        if k not in own:
-            skipped.append(k)
-        elif own[k].shape == v.shape:
-            own[k] = v
-        elif v.dim() == 2 and own[k].shape[0] == v.shape[0] and own[k].shape[1] > v.shape[1]:
-            w = torch.zeros_like(own[k])
-            w[:, :v.shape[1]] = v
-            own[k] = w
-            expanded.append(k)
-        else:
-            skipped.append(k)
-    model.load_state_dict(own)
-    return expanded, skipped
-
-
 class MoveEncoderBlock(nn.Module):
     """기술 임베딩 48 + 기술 수치 MOVE_NUM_DIM -> 48 (GELU MLP)"""
     def __init__(self, move_dim: int = 48, move_num_dim: int = MOVE_NUM_DIM):
@@ -534,7 +508,10 @@ def save_ckpt(model: nn.Module, path: str):
 
 
 def model_from_ckpt(path: str, map_location="cpu") -> nn.Module:
-    """<path>.cfg.json의 구조로 모델을 만들어 가중치 로드"""
+    """<path>.cfg.json의 구조로 모델을 만들어 가중치 로드. 나중에 추가된 헤드(스피드 등)가 없는 옛 체크포인트는 그 부분만 초기값(꺼진 상태).
+    모양이 다른 키는 load_state_dict가, 모델에 없는 키(다른 브랜치 체크포인트 등)는 여기서 에러"""
     model = build_model(json.load(open(path + ".cfg.json", encoding="utf-8")))
-    load_compatible(model, torch.load(path, map_location=map_location))
+    _, unexpected = model.load_state_dict(torch.load(path, map_location=map_location), strict=False)
+    if unexpected:
+        raise ValueError(f"{path}: 이 코드의 모델에 없는 키 {len(unexpected)}개 (다른 브랜치 체크포인트?) {unexpected[:3]}")
     return model
