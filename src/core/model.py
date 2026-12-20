@@ -161,29 +161,35 @@ class PairGLU(nn.Module):
     """기술 토큰 48개 x 포켓몬 토큰 12개의 모든 쌍에 대해 게이트(GLU)로 "이 기술이 저 포켓몬에게 얼마나 중요한가"를 계산.
     결과는 두 곳에 쓰임: 기술<->포켓몬 어텐션 편향(헤드별), 기술 토큰에 더할 값(포켓몬 쪽으로 모은 합).
     쌍의 관계 rel: 0 = 기술의 주인, 1 = 같은 편 다른 포켓몬, 2 = 상대 편. 출력층은 0으로 시작(처음엔 영향 없음)"""
-    def __init__(self, d, k, n_heads):
+    def __init__(self, token_dim, pair_dim, n_heads):
         super().__init__()
-        self.ln = nn.LayerNorm(d)
-        self.v, self.g, self.rel = nn.Linear(d, k), nn.Linear(d, k), nn.Embedding(3, k)
-        self.to_bias, self.to_tok = nn.Linear(k, n_heads), nn.Linear(k, d)
-        for lin in (self.to_bias, self.to_tok):
-            nn.init.zeros_(lin.weight); nn.init.zeros_(lin.bias)
-        owner = torch.arange(48) // 4                                   # 기술 토큰의 주인 포켓몬 (내 0..5, 상대 6..11)
+        # 모듈 이름(ln, v, g, rel, to_bias, to_tok)은 체크포인트 키라서 재학습 때 바꿈
+        self.ln = nn.LayerNorm(token_dim)                               # 입력 정규화
+        self.v = nn.Linear(token_dim, pair_dim)                         # 기술 토큰 -> 쌍의 값
+        self.g = nn.Linear(token_dim, pair_dim)                         # 포켓몬 토큰 -> 쌍의 게이트
+        self.rel = nn.Embedding(3, pair_dim)                            # 관계(주인/같은 편/상대 편) -> 게이트에 더함
+        self.to_bias = nn.Linear(pair_dim, n_heads)                     # 쌍 특징 -> 헤드별 어텐션 편향
+        self.to_tok = nn.Linear(pair_dim, token_dim)                    # 쌍 특징 -> 기술 토큰에 더할 값
+        for output_layer in (self.to_bias, self.to_tok):
+            nn.init.zeros_(output_layer.weight)
+            nn.init.zeros_(output_layer.bias)
+        move_owner = torch.arange(48) // 4                              # 기술 토큰의 주인 포켓몬 (내 0..5, 상대 6..11)
         mon = torch.arange(12)
-        rel = torch.where(owner[:, None] == mon[None], 0, torch.where(owner[:, None] // 6 == mon[None] // 6, 1, 2))
-        self.register_buffer("rel_idx", rel, persistent=False)
+        is_owner = move_owner[:, None] == mon[None]
+        same_side = move_owner[:, None] // 6 == mon[None] // 6
+        self.register_buffer("relation", torch.where(is_owner, 0, torch.where(same_side, 1, 2)), persistent=False)   # [48 기술, 12 포켓몬]
 
-    def forward(self, x, mon_pad):
-        """x [B,64,d] 해당 층 입력, mon_pad [B,12] 빈 칸. 반환 (편향 [B,H,64,64] 전체 크기, 기술 토큰에 더할 값 [B,48,d])"""
-        h = self.ln(x)
-        v = self.v(h[:, MOVE_TOKENS])[:, :, None]                       # [B,48,1,k]
-        g = self.g(h[:, MON_TOKENS])[:, None] + self.rel(self.rel_idx)[None]    # [B,48,12,k]
-        z = v * torch.sigmoid(g)
-        pb = self.to_bias(z).permute(0, 3, 1, 2)                         # [B,H,48,12]
-        full = F.pad(pb, (0, N_TOK - MON_TOKENS.stop, MOVE_TOKENS.start, N_TOK - MOVE_TOKENS.stop))    # 행 = 기술 토큰, 열 = 포켓몬 토큰
-        keep = (~mon_pad).to(z.dtype)[:, None, :, None]
-        return full + full.transpose(2, 3), self.to_tok((z * keep).sum(2) / 12.0)
-
+    def forward(self, tokens, mon_pad):
+        """tokens [B,64,d] 해당 층 입력, mon_pad [B,12] 빈 포켓몬 칸. 반환 (편향 [B,H,64,64] 전체 크기, 기술 토큰에 더할 값 [B,48,d])"""
+        normed = self.ln(tokens)
+        value = self.v(normed[:, MOVE_TOKENS])[:, :, None]                                  # [B,48,1,k]
+        gate = self.g(normed[:, MON_TOKENS])[:, None] + self.rel(self.relation)[None]       # [B,48,12,k]
+        pair = value * torch.sigmoid(gate)                                                   # [B,48,12,k] 기술 x 포켓몬 쌍 특징
+        move_mon_bias = self.to_bias(pair).permute(0, 3, 1, 2)                               # [B,H,48,12]
+        bias = F.pad(move_mon_bias, (0, N_TOK - MON_TOKENS.stop, MOVE_TOKENS.start, N_TOK - MOVE_TOKENS.stop))    # 행 = 기술 토큰, 열 = 포켓몬 토큰
+        mon_present = (~mon_pad).to(pair.dtype)[:, None, :, None]
+        move_update = self.to_tok((pair * mon_present).sum(2) / 12.0)                       # 포켓몬 12칸에 걸친 합 / 12 (빈 칸은 0으로 더함)
+        return bias + bias.transpose(2, 3), move_update
 
 def _max_over_moves(x):    # [..., 4(기술), 4(채널)] 중 앞 3채널(배율, 데미지, KO)을 기술 4개에 걸쳐 최댓값 → [..., 3]
     return x[..., :3].amax(-2)

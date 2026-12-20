@@ -26,7 +26,7 @@ Z, T = torch.zeros(L, dtype=torch.long), torch.arange(L)
 fw = lambda m, o, mk=mask: m.forward_sequences(o, Z, T, 1, mk)["policy_logits"]
 
 # 구조 관계 행렬: 소유자 0, 같은 편 1, 상대 편 2
-r = PairGLU(8, 4, 2).rel_idx
+r = PairGLU(8, 4, 2).relation
 assert r.shape == (48, 12) and (r == 0).sum() == 48 and r[0, 0] == 0 and r[0, 1] == 1 and r[0, 6] == 2 and r[47, 11] == 0 and r[47, 0] == 2
 
 with torch.no_grad():
