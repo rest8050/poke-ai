@@ -72,10 +72,10 @@ class PokemonEmbeddingLayer(nn.Module):
 
 # ===== belief: 상대 세트 추정 모듈: 상대 포켓몬의 숨겨진 기술/도구/특성을 예측. 종 ID는 여기에서만 쓰임. =====
 def build_move_feature_table(vocab_path="data/vocab.json"):
-    """기술 ID -> 수치 특징 행 [V, MOVE_NUM_DIM] (인코더가 공개된 기술에 넣는 것과 같은 값: 위력/명중/PP/우선도/분류/부가효과/타입 + 효과 벡터).
-    ponytail: 엔진 데이터(poke_env)에서 한 번 계산(0.1초)해서 버퍼로 둠. 상대 의존 값(상성 배율, 선공 우열)은 0"""
+    """기술 id -> 수치 특징 행 [V, MOVE_NUM_DIM]: 인코더가 공개된 기술에 넣는 값과 같음 (상대에 따라 달라지는 상성 배율·선공 우열 열은 0).
+    _top_guess가 숨은 기술 후보의 수치로 씀. 엔진 데이터에서 한 번 계산(0.1초)해 버퍼로 둠"""
     move_ids = load_vocab(vocab_path)["move"]                      # {기술 이름: id}
-    move_features = torch.zeros(move_ids["<unk>"] + 2, MOVE_NUM_DIM)
+    move_features = torch.zeros(move_ids["<unk>"] + 2, MOVE_NUM_DIM)   # <unk>, 아직 안 드러남(<unk>+1) 행까지
     for name, move_id in move_ids.items():
         if name.startswith("<"):                                    # <unk> 같은 특수 항목을 건너뜀
             continue
