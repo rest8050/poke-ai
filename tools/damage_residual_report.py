@@ -1,4 +1,4 @@
-"""행동 사건(tools/extract_events.py 출력)으로 모델의 손계산(matchup_v7과 같은 근사, src/core/rules.py의 damage)이 실제 피해와 얼마나 어긋나는지
+"""행동 사건(tools/extract_events.py 출력)으로 모델의 손계산(matchup과 같은 근사, src/core/rules.py의 damage)이 실제 피해와 얼마나 어긋나는지
 특성/도구/기술/날씨/필드/벽/랭크별로 집계 → 메커니즘 표에 무엇부터 넣을지, 학습된 보정(결과 예측기)이 얼마나 필요한지 판단.
 
 지표 r = ln(실제 피해 / 손계산 평균 피해). 그룹의 평균 r(편향)을 배율 exp(평균 r)로 보여줌 (1.50 = 실제가 손계산의 1.5배)

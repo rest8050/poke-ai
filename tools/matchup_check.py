@@ -1,4 +1,4 @@
-"""매치업 모듈(MatchupV7)의 데미지를 Showdown 실제 계산(tools/sd_damage.js, 최대 난수/급소 없음)과 대조.
+"""매치업 모듈(Matchup)의 데미지를 Showdown 실제 계산(tools/sd_damage.js, 최대 난수/급소 없음)과 대조.
 실제 상태(홀드아웃 npz)에서 (공격 포켓몬, 공개 공격기, 방어 포켓몬)을 무작위로 뽑아 같은 입력(능력치/랭크/HP/도구/특성/상태/테라/날씨/지형/벽)을 Showdown에 주고,
 모듈의 최대 난수 데미지 비율(= 평균 난수 채널 / 0.925, 1.5 상한 미만만)과 비교한다. 상대 쪽 능력치는 모듈의 가정(종족값 -> 252노력치 무보정)을 Showdown에도 줌 = 계산식만 검증.
 변형: 0 전체 / 1 날씨·지형·벽 제외 / 2 거기에 도구 제외 -> 모듈이 어느 변형과 맞는지로 "모듈이 안 쓰는 요인"을 분리. 다단히트는 한 타 데미지끼리(모듈 값 / 타수) 비교.
@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, ".")
-from src.core.matchup_v7 import MatchupV7
+from src.core.matchup import Matchup
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--set", default="data/enc2/eval/d7_ho.npz")
@@ -25,7 +25,7 @@ d = np.load(a.set)
 rng = np.random.RandomState(0)
 rows = np.sort(rng.choice(len(d["my_team_num"]), N, replace=False))
 T = {k: torch.tensor(d[k][rows]) for k in ("my_team_cat", "my_team_num", "my_move_num", "opp_team_cat", "opp_team_num", "opp_move_num", "field_vec")}
-mod = MatchupV7().eval()
+mod = Matchup().eval()
 with torch.no_grad():
     out = mod(T["my_team_cat"], T["my_team_num"], T["my_move_num"][..., :46], T["opp_team_cat"], T["opp_team_num"], T["opp_move_num"][..., :46], T["field_vec"],
               mod._onehot(T["opp_team_cat"]), torch.zeros(len(rows), 6))

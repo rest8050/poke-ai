@@ -1,5 +1,7 @@
 # A단계 구현 설계: 특성 EXEC 규칙 (`matchup_v7` + `model_v7`)
 
+> 2026-12-20: `matchup_v7.py`/`MatchupV7`는 `src/core/matchup.py`/`Matchup`으로 이름이 바뀌었습니다. 아래의 `matchup.py`는 당시의 v6 파일(삭제됨)을 가리킵니다.
+
 상태: **구현 완료(코드와 테스트), 학습·평가 전.** 아래 "10. 구현 현황" 참고. 규칙의 내용과 근거는 [ability_rules_draft.md](ability_rules_draft.md)(v1.1). 이 문서는 어떤 파일에 어떻게 구현하는지를 정한다.
 
 ## 1. 원칙

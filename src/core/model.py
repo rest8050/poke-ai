@@ -7,7 +7,7 @@ import os
 
 import numpy as np
 
-from src.core.matchup_v7 import SPE_BUCKETS, MatchupV7
+from src.core.matchup import SPE_BUCKETS, Matchup
 from src.core.tensor_encoder import EFFECT_DIM, EFFECT_START, FIELD_DIM, MOVE_EFFECT_DIM, MOVE_NUM_DIM, NUM_DIM, extract_move_features, move_effect_features, _move_obj
 
 
@@ -142,7 +142,7 @@ class SetBelief(nn.Module):
         self.item = nn.Linear(hidden, vv["item"]["<unk>"] + 2)
         self.ability = nn.Linear(hidden, vv["ability"]["<unk>"] + 2)
         self.stat = nn.Linear(hidden, 6)
-        self.spe = nn.Linear(hidden, SPE_BUCKETS)                    # 스피드 세트 구간 로짓 (matchup_v7.speed_bucket_ratio 순서). 정답은 배틀 데이터의 상대 실제 스피드 (hidden_labels)
+        self.spe = nn.Linear(hidden, SPE_BUCKETS)                    # 스피드 세트 구간 로짓 (matchup.speed_bucket_ratio 순서). 정답은 배틀 데이터의 상대 실제 스피드 (hidden_labels)
         self.register_buffer("spe_on", torch.zeros(()))              # 1 = spe 헤드를 학습함 (학습기가 켬). 0인 옛 체크포인트는 예전처럼 stat의 스피드 배율 하나로 계산
 
     def forward(self, opp_cat, opp_num):
@@ -233,7 +233,7 @@ class EntityPokemonNetV8(nn.Module):
         pos = torch.ones(12) if my_pos else torch.tensor([0.0] * 6 + [1.0] * 6)       # 내 쪽 슬롯/기술 칸 순서는 임의(팀 export 순서)라서 끌 수 있음. 상대 쪽 순서는 공개된 순서라 정보가 있어 유지
         self.register_buffer("pos_gate", pos, persistent=False)
         self.embeddings = PokemonEmbeddingLayer(vocab_path=vocab_path, feature_path="data/entity_features.npz")
-        self.matchup = MatchupV7(vocab_path)
+        self.matchup = Matchup(vocab_path)
         self.belief = SetBelief(vocab_path, species_dim, belief_hidden, belief_species_dropout)
         self.register_buffer("move_table", build_move_table(vocab_path), persistent=False)
         self.unk_move = nn.Parameter(torch.zeros(d))                        # 미공개 기술 칸 표시

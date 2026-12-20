@@ -1,4 +1,4 @@
-"""MatchupV7 self-check: PYTHONPATH=. python tests/test_matchup_v7.py
+"""Matchup self-check: PYTHONPATH=. python tests/test_matchup.py
 1) 정밀기술 위력 경계, 2) 두꺼운지방/부유 배율, 3) 옹골참 만피 KO, 4) 스피드(날씨 특성/마비/순풍/랭크/스카프/트릭룸),
 5) 우선도와 장난꾸러기(악 타입 실패), 6) 상대 특성 확률 기대값, 7) 위협 교체 후보 배율, 8) 재생력 회복량, 9) 상대 기술칸의 선공 기대값"""
 import json
@@ -6,13 +6,13 @@ import json
 import torch
 import torch.nn.functional as F
 
-from src.core.matchup_v7 import MatchupV7
+from src.core.matchup import Matchup
 from src.core.tensor_encoder import FIELD_DIM, NUM_DIM
 
 V = json.load(open("data/vocab.json"))
 TY, AB, IT, ST = V["type"], V["ability"], V["item"], V["status"]
 CATEGORY = {"phys": 0.33, "spec": 0.67, "status": 1.0}
-M = MatchupV7()
+M = Matchup()
 A = M.f_def.size(0)
 
 
@@ -207,4 +207,4 @@ assert eq(dict(types=("flying",))) == 0.0 and eq(dict(types=("flying",)), {46: 1
 assert eq(dict(types=("normal",), ab="levitate")) == 0.0 and eq(dict(types=("normal",), ab="levitate"), {46: 1.0}) > 0
 wb = lambda ab=None, field=None: float(run([active(stats=ME, moves=[(50, 0, "spec", "normal", "weatherball")])], [active(types=("normal",), stats=(100, 80, 80, 80, 80, 80), ab=ab)], field)["off"][0, 0, 0, 1])
 assert wb(field={0: 1.0}) > wb() and abs(wb("cloudnine", {0: 1.0}) - wb("cloudnine")) < 1e-6
-print("matchup v7 OK")
+print("matchup OK")

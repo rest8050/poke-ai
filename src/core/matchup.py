@@ -1,4 +1,4 @@
-"""매치업 특징 v7: 학습 파라미터 없는 손계산 (타입/데미지/스피드/선공 + 특성 규칙 docs/ability_rules_design_A.md). 저장된 관측 텐서만 읽음.
+"""매치업 특징: 학습 파라미터 없는 손계산 (타입/데미지/스피드/선공 + 특성 규칙 docs/ability_rules_design_A.md). 저장된 관측 텐서만 읽음.
 
 입력: my_cat/my_num/my_mv/opp_cat/opp_num/opp_mv (tensor_encoder 레이아웃), field_vec, 상대 특성 분포 opp_ab_prob [B,6,A], 상대 구애스카프 확률 opp_item_prob [B,6]
   num: 0 활성, 1 기절, 2 HP비율, 3~7 랭크/6 (공 방 특공 특방 스피드), 8 레벨, 9 테라 활성, 11~16 능력치/255 (내 쪽=실능력치, 상대=종족값), cat: 0 도구, 1 특성, 2~3 타입, 4 상태, 9 테라 타입
@@ -74,7 +74,7 @@ def speed_bucket_ratio(base):
     return torch.stack([(2 * base + 5) * 0.9, (2 * base + 36) * 0.9, 2 * base + 36, std, std * 1.1], -1) / std[..., None].clamp_min(1.0)
 
 
-class MatchupV7(nn.Module):
+class Matchup(nn.Module):
     def __init__(self, vocab_path: str = "data/vocab.json", chart_path: str = "data/type_chart.json", tables_path: str = "data/matchup_tables.json"):
         super().__init__()
         vocab = json.load(open(vocab_path, encoding="utf-8"))

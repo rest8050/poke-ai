@@ -553,7 +553,7 @@ def _fill_mon(num, i, pkmn, dyna_turns, stats, item, ability):
     # 기믹 활성: 다이맥스 남은 턴/3, 테라스탈/메가진화 1
     num[0, i, 9] = min(1.0, max(0.33, float(dyna_turns or 3) / 3.0)) if is_dyna else (1.0 if is_tera or is_mega else 0.0)
     v = {k: stats.get(k, 0) or 0 for k in ("hp", "atk", "def", "spa", "spd", "spe")}
-    # 구애/생명의구슬/조끼/휘석 배율은 여기서 곱하지 않음: matchup_v7이 실제 능력치에 한 번만 곱함 (이중 적용 방지)
+    # 구애/생명의구슬/조끼/휘석 배율은 여기서 곱하지 않음: matchup이 실제 능력치에 한 번만 곱함 (이중 적용 방지)
     if _norm_id(item or "") == "boosterenergy" and _norm_id(ability or "") in ("protosynthesis", "quarkdrive"):
         hi = max(("atk", "def", "spa", "spd", "spe"), key=v.get)
         v[hi] *= 1.5 if hi == "spe" else 1.3
@@ -696,7 +696,7 @@ class BattleTensorEncoder:
                     my_m_num[0, i, m_idx, :7] = extract_move_features(move, battle)
                     my_m_num[0, i, m_idx, 7] = move_effectiveness(battle, move, opp_active_mon, opp_active_ability)
                     my_m_num[0, i, m_idx, 8:8 + MOVE_EFFECT_DIM] = move_effect_features(move_id)
-                    # 마지막 칸(선공권)은 0으로 둠: matchup_v7의 fm_my/fm_opp가 랭크/마비/도구까지 넣어 계산함
+                    # 마지막 칸(선공권)은 0으로 둠: matchup의 fm_my/fm_opp가 랭크/마비/도구까지 넣어 계산함
             for m_idx in range(min(4, len(moves_dict)), 4):  # 아직 안 드러난 기술 자리
                 my_cat[0, i, 5 + m_idx] = self.vocab_mgr.slot_id("move", None, True)
             my_num[0, i, BASE_NUM + SLOT_DIM:] = mon_ext("me", pkmn, is_active, battle, ev)

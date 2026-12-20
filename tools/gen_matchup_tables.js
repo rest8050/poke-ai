@@ -1,4 +1,4 @@
-// Showdown 데이터에서 매치업 모듈(src/core/matchup_v7.py)이 쓰는 기술 태그/진화 전 종/종 기본 타입 표를 만든다 (관측의 타입 칸은 테라하면 테라 타입으로 덮여서 원래 타입이 사라짐) -> data/matchup_tables.json
+// Showdown 데이터에서 매치업 모듈(src/core/matchup.py)이 쓰는 기술 태그/진화 전 종/종 기본 타입 표를 만든다 (관측의 타입 칸은 테라하면 테라 타입으로 덮여서 원래 타입이 사라짐) -> data/matchup_tables.json
 // 사용: node tools/gen_matchup_tables.js (vocab.json의 기술/종만)
 const fs = require('fs'), path = require('path');
 const {Dex} = require(path.join(__dirname, '..', 'pokemon-showdown', 'dist', 'sim'));

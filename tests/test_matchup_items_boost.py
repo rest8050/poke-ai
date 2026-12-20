@@ -5,7 +5,7 @@ import torch
 import torch.nn.functional as F
 
 from src.core.tensor_encoder import EXT_START, FIELD_DIM, NAME_INDEX, SIDE_EXT
-from tests.test_matchup_v7 import A, IT, M, active, team
+from tests.test_matchup import A, IT, M, active, team
 
 HID = IT["<unk>"] + 1
 

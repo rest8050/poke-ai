@@ -4,10 +4,10 @@
 import torch
 import torch.nn.functional as F
 
-from src.core.matchup_v7 import speed_bucket_ratio
+from src.core.matchup import speed_bucket_ratio
 from src.core.tensor_encoder import FIELD_DIM
 from src.training.hidden_labels import hidden_loss, vocab_sizes
-from tests.test_matchup_v7 import A, IT, M, active, team
+from tests.test_matchup import A, IT, M, active, team
 
 HID = IT["<unk>"] + 1
 atk, status = [(40, 0, "phys", "dragon")], [(0, 0, "status", "normal")]

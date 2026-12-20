@@ -10,7 +10,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from src.core.matchup_v7 import speed_bucket_ratio
+from src.core.matchup import speed_bucket_ratio
 from src.core.model import STAT_SCALE
 
 

@@ -1,5 +1,5 @@
 """쌍 비교: 같은 결정에서 두 모델의 KL / 일치 / regret 차이(B - A)를 "규칙이 닿는 결정" 범주별로 판 단위 부트스트랩으로 잰다.
-범주는 matchup_v7 규칙이 영향을 줄 수 있는 결정 (규칙 특성이 활성에 있음, 위협 교체 후보, 스피드 규칙이 걸리는 상황 등). 결정 간 분산이 사라져서 묶음별 표(ability_eval)보다 훨씬 민감함.
+범주는 matchup 규칙이 영향을 줄 수 있는 결정 (규칙 특성이 활성에 있음, 위협 교체 후보, 스피드 규칙이 걸리는 상황 등). 결정 간 분산이 사라져서 묶음별 표(ability_eval)보다 훨씬 민감함.
 음수 = B가 더 낮음 (KL/regret은 B가 낫다, 일치는 B가 나쁘다). q_mean/q_vis가 든 npz만 가능 (regret 때문).
 사용: python tools/paired_eval.py --a v8_full --b v9 --sets data/enc2/eval/d7_ho.npz,data/enc2/eval/d6_ho.npz,data/enc2/eval/dg5.npz   (모델 = checkpoints/supervised_v2_fp_<이름>.pt)"""
 import argparse
@@ -15,7 +15,7 @@ sys.path.insert(0, ".")
 sys.path.insert(0, "tools")
 import legal_eval as L
 from regret_eval import boot_ci, regrets
-from src.core.matchup_v7 import IMMUNE_ABILITIES, INTIM_RESULT, RAIN, SUN, TAILWIND_MY, TAILWIND_OPP, TRICK_ROOM, WEATHER_SPEED
+from src.core.matchup import IMMUNE_ABILITIES, INTIM_RESULT, RAIN, SUN, TAILWIND_MY, TAILWIND_OPP, TRICK_ROOM, WEATHER_SPEED
 from src.core.model import model_from_ckpt
 
 IMMUNE = " ".join(IMMUNE_ABILITIES)

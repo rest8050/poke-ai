@@ -139,5 +139,5 @@ python tools/fp_fidelity.py compare --a data/dagger/raw/d7 --a2 data/dagger/raw/
 ```
   기준선 A2 = 같은 상태의 FP 재라벨(교사 잡음). 지표는 top-1 일치, 평활 KL, argmax/평균 정책 regret, B/A2 비.
 - `tests/test_hindsight.py`: `replay_dataset._hindsight` 회귀 테스트 (합성 로그 + 정답을 아는 판). 이 함수나 파서를 고치면 `PYTHONPATH=. python tests/test_hindsight.py`로 확인.
-- `tools/matchup_check.py` + `tools/sd_damage.js`: 매치업 모듈(MatchupV7)의 최대 난수 데미지를 Showdown `getDamage`(급소 없음, 같은 능력치/랭크/HP/도구/특성/테라/필드 입력)와 대조, 변형(필드 제외/도구 제외)으로 모듈이 안 쓰는 요인을 분리. 결과 `logs/matchup_check.txt`.
+- `tools/matchup_check.py` + `tools/sd_damage.js`: 매치업 모듈(Matchup)의 최대 난수 데미지를 Showdown `getDamage`(급소 없음, 같은 능력치/랭크/HP/도구/특성/테라/필드 입력)와 대조, 변형(필드 제외/도구 제외)으로 모듈이 안 쓰는 요인을 분리. 결과 `logs/matchup_check.txt`.
 - `tools/gen_matchup_tables.js`: Showdown 데이터에서 `data/matchup_tables.json` 생성 (기술 태그 slicing/punch/sound/contact/bite/pulse/recoil/secondary/바디프레스/속임수/사이코쇼크, 진화 전 종, 종 기본 타입). 매치업 모듈이 읽음.
