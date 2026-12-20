@@ -6,7 +6,7 @@ import torch.nn.functional as F
 
 from src.core.matchup import speed_bucket_ratio
 from src.core.tensor_encoder import FIELD_DIM
-from src.training.hidden_labels import hidden_loss, vocab_sizes
+from src.training.hidden_labels import hidden_loss, unk_ids
 from tests.test_matchup import A, IT, M, active, team
 
 HID = IT["<unk>"] + 1
@@ -50,7 +50,7 @@ o = run(me(400), [active(moves=atk, item="quickclaw")])
 assert near(float(o["fm_opp"][0, 0, 0]), 0.2 - 0.8), "상대 기술칸 쪽도 같은 규칙"
 
 # 스피드 구간 손실: 실제 스피드 328(풀보정 +성격) -> 구간 4, 236(무보정) -> 구간 2
-UNK = vocab_sizes()
+UNK = unk_ids()
 cat = torch.zeros(2, 6, 11, dtype=torch.long)
 cat[..., 10] = torch.arange(1, 7)
 num = torch.zeros(2, 6, 43)

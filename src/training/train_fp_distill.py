@@ -28,11 +28,11 @@ import torch.nn.functional as F
 from src.core.model import build_model, save_ckpt
 from src.evaluation.holdout import decision_pos
 from src.core.tensor_encoder import ENC_VERSION, MOVE_NUM_DIM
-from src.training.hidden_labels import hidden_loss, true_sets, vocab_sizes
+from src.training.hidden_labels import hidden_loss, true_sets, unk_ids
 from src.training.replay_dataset import OBS_KEYS
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-UNK = vocab_sizes()
+UNK = unk_ids()
 BELIEF_FT_LR_MULT = 0.1   # 사전학습된 세트 추정의 미세조정 학습률 배율 (배틀 상황 입력만 새로 배우면 됨)
 LR = 1e-3                 # 피크 학습률. 스윕(코사인, 학생 상태 홀드아웃 CE): 1e-3 1.5005 / 2e-3 1.4906 / 3e-3 1.4958 / 4e-3 1.5034 (표준 레시피는 1e-3)
 BATCH_BATTLES, VAL_FRAC = 32, 0.1

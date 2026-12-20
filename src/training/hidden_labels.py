@@ -11,12 +11,7 @@ import torch
 import torch.nn.functional as F
 
 from src.core.matchup import speed_bucket_ratio
-from src.core.model import STAT_SCALE
-
-
-def vocab_sizes(path="data/vocab.json"):
-    v = json.load(open(path, encoding="utf-8"))
-    return {k: v[k]["<unk>"] for k in ("move", "item", "ability")}   # <unk> id 이상은 정답으로 쓰지 않음 (unk, 숨김)
+from src.core.model import STAT_SCALE, unk_ids
 
 
 _FORM_REL = {}
@@ -64,7 +59,7 @@ def true_sets(data, offsets):
     opp = np.asarray(data["opp_team_cat"][last]).astype(np.int16)
     opp = np.take_along_axis(opp, np.argsort(opp[..., 10], 1)[..., None], 1)
     win = np.sign(np.asarray(data["outcome"])).astype(int)
-    unk = vocab_sizes()["move"]
+    unk = unk_ids()["move"]
     by = {}
     for g in range(len(first)):
         by.setdefault((my[g, :, 10].tobytes(), opp[g, :, 10].tobytes(), int(win[g])), []).append(g)

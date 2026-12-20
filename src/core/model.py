@@ -17,6 +17,12 @@ def load_vocab_sizes(vocab_path: str = "data/vocab.json"):
             "num_types": len(v["type"]) + 10, "num_statuses": len(v["status"]) + 8}
 
 
+def unk_ids(vocab_path: str = "data/vocab.json"):
+    """기술/도구/특성의 <unk> id. 숨김 값 id = unk+1, 둘 다 숨김 정보 정답으로 쓰지 않음"""
+    v = json.load(open(vocab_path, encoding="utf-8"))
+    return {k: v[k]["<unk>"] for k in ("move", "item", "ability")}
+
+
 def load_compatible(model: nn.Module, state: dict):
     """
     체크포인트 부분 로드.
@@ -70,8 +76,7 @@ class PokemonEmbeddingLayer(nn.Module):
         self.type_embed = nn.Embedding(sizes["num_types"], type_dim, padding_idx=0)
         self.status_embed = nn.Embedding(sizes["num_statuses"], status_dim, padding_idx=0)
         self.move_encoder = MoveEncoderBlock(move_dim=move_dim)
-        _v = json.load(open(vocab_path, encoding="utf-8"))
-        self.unk = {k: _v[k]["<unk>"] for k in ("item", "ability", "move")}
+        self.unk = unk_ids(vocab_path)
         self.has_feat = os.path.exists(feature_path)
         if self.has_feat:
             z = np.load(feature_path)

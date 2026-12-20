@@ -3,9 +3,9 @@
 import torch
 
 from src.core.model import build_model
-from src.training.hidden_labels import hidden_loss, vocab_sizes
+from src.training.hidden_labels import hidden_loss, unk_ids
 
-U = vocab_sizes()                                         # <unk> id: move 967, item 588, ability 317 (숨김 id = unk+1)
+U = unk_ids()                                         # <unk> id: move 967, item 588, ability 317 (숨김 id = unk+1)
 HM, HI, HA = U["move"] + 1, U["item"] + 1, U["ability"] + 1
 N, Vm, Vi, Va = 5, U["move"] + 2, U["item"] + 2, U["ability"] + 2
 cat = torch.zeros(N, 6, 11, dtype=torch.long)

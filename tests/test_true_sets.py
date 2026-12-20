@@ -5,9 +5,9 @@ import torch
 
 from src.core.model import STAT_SCALE
 from src.core.tensor_encoder import NUM_DIM
-from src.training.hidden_labels import hidden_loss, true_sets, vocab_sizes
+from src.training.hidden_labels import hidden_loss, true_sets, unk_ids
 
-UNK = vocab_sizes()
+UNK = unk_ids()
 H = {k: UNK[k] + 1 for k in UNK}                      # 숨김 id
 sp = lambda a: np.arange(a, a + 6)                    # 종 6마리
 def side(my_sp, opp_sp, n=2):                         # 한 시점 n결정: 내 팀은 도구 7/특성 3/기술 11~14, 상대는 전부 숨김 (끝까지 안 드러남)
