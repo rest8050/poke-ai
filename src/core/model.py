@@ -8,19 +8,13 @@ import os
 import numpy as np
 
 from src.core.matchup import SPE_BUCKETS, Matchup
-from src.core.tensor_encoder import EFFECT_DIM, EFFECT_START, FIELD_DIM, MOVE_EFFECT_DIM, MOVE_NUM_DIM, NUM_DIM, extract_move_features, load_vocab, move_effect_features, _move_obj
+from src.core.tensor_encoder import EFFECT_DIM, EFFECT_START, FIELD_DIM, MOVE_EFFECT_DIM, MOVE_NUM_DIM, NUM_DIM, extract_move_features, load_vocab, move_effect_features, unk_id, _move_obj
 
 
 def load_vocab_sizes(vocab_path: str = "data/vocab.json"):
     v = load_vocab(vocab_path)
     return {"num_moves": len(v["move"]) + 50, "num_items": len(v["item"]) + 50, "num_abilities": len(v["ability"]) + 50,
             "num_types": len(v["type"]) + 10, "num_statuses": len(v["status"]) + 8}
-
-
-def unk_ids(vocab_path: str = "data/vocab.json"):
-    """기술/도구/특성의 <unk> id. 숨김 값 id = unk+1, 둘 다 숨김 정보 정답으로 쓰지 않음"""
-    v = load_vocab(vocab_path)
-    return {k: v[k]["<unk>"] for k in ("move", "item", "ability")}
 
 
 def load_compatible(model: nn.Module, state: dict):
@@ -76,7 +70,7 @@ class PokemonEmbeddingLayer(nn.Module):
         self.type_embed = nn.Embedding(sizes["num_types"], type_dim, padding_idx=0)
         self.status_embed = nn.Embedding(sizes["num_statuses"], status_dim, padding_idx=0)
         self.move_encoder = MoveEncoderBlock(move_dim=move_dim)
-        self.unk = unk_ids(vocab_path)
+        self.unk = {k: unk_id(k, vocab_path) for k in ("item", "ability", "move")}
         self.has_feat = os.path.exists(feature_path)
         if self.has_feat:
             z = np.load(feature_path)

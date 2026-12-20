@@ -1,7 +1,6 @@
 import torch
 import numpy as np
 import json
-import os
 from functools import lru_cache
 from typing import Dict, Any, Tuple, List, Optional
 
@@ -61,15 +60,16 @@ def _norm_id(x: Any) -> str:
     return to_id(extract_enum_str(x))
 
 
-def load_vocab(path: str = "data/vocab.json") -> dict:
-    """어휘 사전 {종류: {이름: id}}. 경로별로 한 번만 읽고 모두가 같은 dict를 공유하므로 읽기 전용으로 쓸 것. 파일이 없으면 바로 에러"""
-    return _read_vocab(os.path.abspath(path))      # lru_cache는 f()와 f(기본값)을 다른 키로 봄 -> 경로를 정규화해서 넘김
-
-
 @lru_cache
-def _read_vocab(path: str) -> dict:
+def load_vocab(path: str = "data/vocab.json") -> dict:
+    """어휘 사전 {종류: {이름: id}}. 캐시된 dict를 공유하므로 읽기 전용. 파일이 없으면 바로 에러"""
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+def unk_id(kind: str, vocab_path: str = "data/vocab.json") -> int:
+    """사전에 없는 개체의 id. 숨김 값(아직 안 드러난 도구/특성/기술) id = unk+1, 둘 다 숨김 정보 정답으로 쓰지 않음"""
+    return load_vocab(vocab_path)[kind]["<unk>"]
 
 
 class IdMapper:
@@ -82,13 +82,9 @@ class IdMapper:
     def __init__(self, vocab_path: str = "data/vocab.json"):
         self.vocab = load_vocab(vocab_path)
 
-    def unk_id(self, kind: str) -> int:
-        kd = self.vocab.get(kind, {})
-        return kd.get("<unk>", len(kd) + 1)
-
     def slot_id(self, kind: str, name: Any, hidden: bool = False) -> int:
         """도구/특성/기술 ID. 0 = 빈 자리, <unk> = 어휘에 없는 처음 본 개체, unk+1 = 아직 안 드러난 값(hidden)"""
-        return self.unk_id(kind) + 1 if hidden else self.get_id(kind, name)
+        return self.vocab[kind]["<unk>"] + 1 if hidden else self.get_id(kind, name)
 
     def get_id(self, kind: str, name: Any) -> int:
         """
@@ -104,12 +100,8 @@ class IdMapper:
         if not norm_name:
             return 0
             
-        kind_dict = self.vocab.get(kind, {})
-        if norm_name in kind_dict:
-            return kind_dict[norm_name]
-            
-        # 사전에 없는 미지의 포켓몬/기술일 경우 <unk> ID 할당 (Fix 2: 0으로 지워지는 버그 방지)
-        return kind_dict.get("<unk>", len(kind_dict) + 1)
+        kind_dict = self.vocab[kind]
+        return kind_dict.get(norm_name, kind_dict["<unk>"])     # 사전에 없으면 <unk> (0은 빈 슬롯 전용)
 
 
 def get_dynamic_turns(val: Any, effect_name: str, current_turn: int, battle: Any = None) -> Tuple[float, float]:

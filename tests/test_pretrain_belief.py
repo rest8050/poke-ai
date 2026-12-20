@@ -5,7 +5,7 @@ import torch
 
 from poke_env.data import GenData
 from src.core.model import SetBelief
-from src.core.tensor_encoder import IdMapper
+from src.core.tensor_encoder import IdMapper, unk_id
 from src.training.pretrain_belief import belief_loss, make_batch, parse_team, to_arrays
 
 vm = IdMapper()
@@ -38,7 +38,7 @@ assert mons[0]["stat"][1] < -0.15, "노력치 0 공격 = 표준(252) 대비 크�
 dev = torch.device("cpu")
 A, N, hid = to_arrays([mons] * 50, vm, dev)
 gen = torch.Generator().manual_seed(0)
-unk_move = vm.unk_id("move")
+unk_move = unk_id("move")
 idx = torch.arange(N)
 cat, num, tgt = make_batch(A, idx, hid, unk_move + 1, gen)
 shown = cat[:, 0, 5:9]

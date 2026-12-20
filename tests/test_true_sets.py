@@ -5,9 +5,10 @@ import torch
 
 from src.core.model import STAT_SCALE
 from src.core.tensor_encoder import NUM_DIM
-from src.training.hidden_labels import hidden_loss, true_sets, unk_ids
+from src.core.tensor_encoder import unk_id
+from src.training.hidden_labels import hidden_loss, true_sets
 
-UNK = unk_ids()
+UNK = {k: unk_id(k) for k in ("move", "item", "ability")}
 H = {k: UNK[k] + 1 for k in UNK}                      # 숨김 id
 sp = lambda a: np.arange(a, a + 6)                    # 종 6마리
 def side(my_sp, opp_sp, n=2):                         # 한 시점 n결정: 내 팀은 도구 7/특성 3/기술 11~14, 상대는 전부 숨김 (끝까지 안 드러남)
@@ -29,16 +30,16 @@ data["opp_team_cat"][0:2, 5, 5] = 0
 
 b = {"opp_team_cat": torch.tensor(data["opp_team_cat"]).long(), "opp_team_num": torch.tensor(data["opp_team_num"]), "seq_index": torch.tensor([0, 0, 1, 1, 2, 2])}
 lg = {"move": torch.zeros(6, 6, UNK["move"] + 2), "item": torch.zeros(6, 6, UNK["item"] + 2), "ability": torch.zeros(6, 6, UNK["ability"] + 2), "stat": torch.zeros(6, 6, 6)}
-_, st = hidden_loss({k: v for k, v in lg.items() if k != "stat"}, b, UNK)
+_, st = hidden_loss({k: v for k, v in lg.items() if k != "stat"}, b)
 assert st["item_n"] == 0 and st["move_n"] == 0, "실제 세트 없이는 안 드러난 것에 정답이 없음"
 b["true_set"], b["true_ok"] = torch.tensor(ts).long(), torch.tensor(ok)
 lg["item"][..., 7] = 5.0; lg["stat"][..., 3] = np.log(236 / 299) / STAT_SCALE; lg["stat"][..., 5] = np.log(328 / 299) / STAT_SCALE
-loss, st = hidden_loss(lg, b, UNK)
+loss, st = hidden_loss(lg, b)
 assert st["item_n"] == 24 and st["ability_n"] == 24 and st["move_n"] == 96, st       # A, B 두 시점 x 2결정 x 6마리 (C는 팀을 못 찾아 빠짐)
 assert st["item_acc"] == 1.0 and st["stat_mae"] < 1e-4, st
 c2 = b["opp_team_cat"].clone(); c2[5, 0, 0] = 7                                          # C(실제 세트 없음)의 도구가 마지막 턴에 드러남
-assert hidden_loss(lg, {"opp_team_cat": c2, "opp_team_num": b["opp_team_num"], "seq_index": b["seq_index"]}, UNK)[1]["item_n"] == 1, "실제 세트를 안 쓰면 드러난 것이 정답"
-assert hidden_loss(lg, {**b, "opp_team_cat": c2}, UNK)[1]["item_n"] == 24, "실제 세트가 없는 판은 도구/특성 손실에서 빠짐"
+assert hidden_loss(lg, {"opp_team_cat": c2, "opp_team_num": b["opp_team_num"], "seq_index": b["seq_index"]})[1]["item_n"] == 1, "실제 세트를 안 쓰면 드러난 것이 정답"
+assert hidden_loss(lg, {**b, "opp_team_cat": c2})[1]["item_n"] == 24, "실제 세트가 없는 판은 도구/특성 손실에서 빠짐"
 print("true sets OK")
 
 # 팀 프리뷰가 폼을 숨긴 내 포켓몬 (Greninja-*): 팀 파일의 폼 이름(greninjabond)으로도 세트를 찾아야 함

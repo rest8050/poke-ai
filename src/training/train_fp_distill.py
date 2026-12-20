@@ -28,11 +28,10 @@ import torch.nn.functional as F
 from src.core.model import build_model, save_ckpt
 from src.evaluation.holdout import decision_pos
 from src.core.tensor_encoder import ENC_VERSION, MOVE_NUM_DIM
-from src.training.hidden_labels import hidden_loss, true_sets, unk_ids
+from src.training.hidden_labels import hidden_loss, true_sets
 from src.training.replay_dataset import OBS_KEYS
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-UNK = unk_ids()
 BELIEF_FT_LR_MULT = 0.1   # 사전학습된 세트 추정의 미세조정 학습률 배율 (배틀 상황 입력만 새로 배우면 됨)
 LR = 1e-3                 # 피크 학습률. 스윕(코사인, 학생 상태 홀드아웃 CE): 1e-3 1.5005 / 2e-3 1.4906 / 3e-3 1.4958 / 4e-3 1.5034 (표준 레시피는 1e-3)
 BATCH_BATTLES, VAL_FRAC = 32, 0.1
@@ -112,7 +111,7 @@ def run(model, data, offsets, idx, args, train, opt=None):
             pg = pg_loss(logp, b, b["value_target"] - out["value"].view(-1).detach())
             hid = ce.new_zeros(())
             if "hid_move" in out:      # 상대의 숨겨진 기술/도구/특성 예측 보조 손실 (정답: 같은 배틀에서 나중에 드러난 것)
-                hid, hs = hidden_loss({"move": out["hid_move"], "item": out["hid_item"], "ability": out["hid_ability"], "stat": out["hid_stat"], "spe": out["hid_spe"]}, b, UNK)
+                hid, hs = hidden_loss({"move": out["hid_move"], "item": out["hid_item"], "ability": out["hid_ability"], "stat": out["hid_stat"], "spe": out["hid_spe"]}, b)
                 tot["spe"] += hs.get("spe_acc", 0.0) * hs.get("spe_n", 0); tot["spe_n"] += hs.get("spe_n", 0)
                 tot["hid_top4"] += hs.get("move_top4", 0.0) * hs["move_n"]; tot["hid_nb"] += hs["move_n"]
             loss = ce + VALUE_COEF * v + PG_COEF * pg + HIDDEN_COEF * hid

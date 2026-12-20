@@ -20,7 +20,7 @@ from poke_env.data import GenData
 
 from src.core.model import STAT_SCALE, SetBelief
 from src.core.events import to_id
-from src.core.tensor_encoder import NUM_DIM, IdMapper
+from src.core.tensor_encoder import NUM_DIM, IdMapper, unk_id
 
 TRAIN_POOLS = [("metamon", "data/team_pool_metamon.json", 0.5), ("randomset", "data/team_pool_randomset_train3.json", 0.2),
                ("rare", "data/team_pool_rare_train.json", 0.1), ("uber", "data/team_pool_randomset_uber_train.json", 0.1),
@@ -54,7 +54,7 @@ def stat_logratio(base, evs, ivs, nature):
 
 def parse_team(export, vm, dex):
     """Showdown 내보내기 -> 포켓몬 목록 (모르는 종은 건너뜀). 도구/특성/기술이 어휘에 없으면 해당 값은 None/빈칸"""
-    unk = {k: vm.unk_id(k) for k in ("item", "ability", "move", "species")}
+    unk = {k: unk_id(k) for k in ("item", "ability", "move", "species")}
     mons = []
     for blk in export.strip().split("\n\n"):
         lines = blk.strip().split("\n")
@@ -104,7 +104,7 @@ def to_arrays(teams, vm, device):
     """팀 목록 -> 포켓몬 단위 텐서 묶음 (team 인덱스 포함)"""
     rows = [(ti, m) for ti, t in enumerate(teams) for m in t]
     N = len(rows)
-    hid = {"item": vm.unk_id("item") + 1, "ability": vm.unk_id("ability") + 1}
+    hid = {"item": unk_id("item") + 1, "ability": unk_id("ability") + 1}
     A = dict(species=torch.tensor([m["species"] for _, m in rows]), stats=torch.tensor([m["stats"] for _, m in rows], dtype=torch.float32),
              types=torch.tensor([m["types"] for _, m in rows]), team=torch.tensor([ti for ti, _ in rows]),
              item=torch.tensor([-1 if m["item"] is None else m["item"] for _, m in rows]),
@@ -207,7 +207,7 @@ def main():
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     vm = IdMapper()
     dex = GenData.from_gen(9).pokedex
-    unk_move = vm.unk_id("move")
+    unk_move = unk_id("move")
     t0 = time.time()
     pools = {n: load_pool(p, vm, dex) for n, p, _ in TRAIN_POOLS if os.path.exists(p)}
     weights = {n: w for n, p, w in TRAIN_POOLS if n in pools}

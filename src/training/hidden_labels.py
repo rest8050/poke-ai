@@ -10,8 +10,8 @@ import torch
 import torch.nn.functional as F
 
 from src.core.matchup import speed_bucket_ratio
-from src.core.model import STAT_SCALE, unk_ids
-from src.core.tensor_encoder import load_vocab
+from src.core.model import STAT_SCALE
+from src.core.tensor_encoder import load_vocab, unk_id
 
 
 _FORM_REL = {}
@@ -59,7 +59,7 @@ def true_sets(data, offsets):
     opp = np.asarray(data["opp_team_cat"][last]).astype(np.int16)
     opp = np.take_along_axis(opp, np.argsort(opp[..., 10], 1)[..., None], 1)
     win = np.sign(np.asarray(data["outcome"])).astype(int)
-    unk = unk_ids()["move"]
+    unk = unk_id("move")
     by = {}
     for g in range(len(first)):
         by.setdefault((my[g, :, 10].tobytes(), opp[g, :, 10].tobytes(), int(win[g])), []).append(g)
@@ -74,7 +74,7 @@ def true_sets(data, offsets):
     return out, ok
 
 
-def hidden_loss(logits: dict, b: dict, unk: dict):
+def hidden_loss(logits: dict, b: dict):
     """logits: {"move": [N,6,Vm], "item": [N,6,Vi], "ability": [N,6,Va]} -> (손실 합, 통계 dict)"""
     cat = b["opp_team_cat"].long()
     counts = torch.bincount(b["seq_index"])
@@ -88,10 +88,10 @@ def hidden_loss(logits: dict, b: dict, unk: dict):
     lg = logits["move"].float()
     V = lg.size(-1)
     known = torch.zeros_like(lg, dtype=torch.bool)
-    known.scatter_(2, torch.where((cur >= 1) & (cur < unk["move"]), cur, torch.zeros_like(cur)).clamp(0, V - 1), True)
+    known.scatter_(2, torch.where((cur >= 1) & (cur < unk_id("move")), cur, torch.zeros_like(cur)).clamp(0, V - 1), True)
     known[..., 0] = False
     lp = F.log_softmax(lg.masked_fill(known, -1e4), -1)
-    valid = (fut >= 1) & (fut < unk["move"]) & same[..., None] & ~(fut[..., :, None] == cur[..., None, :]).any(-1)
+    valid = (fut >= 1) & (fut < unk_id("move")) & same[..., None] & ~(fut[..., :, None] == cur[..., None, :]).any(-1)
     nll = -lp.gather(2, fut.clamp(0, V - 1))
     n = valid.sum()
     if n > 0:
@@ -104,7 +104,7 @@ def hidden_loss(logits: dict, b: dict, unk: dict):
     has_true = b["true_ok"][b["seq_index"]][:, None] if "true_set" in b else True
     for key, col in (("item", 0), ("ability", 1)):
         c, f = cat[..., col], last[..., col]
-        ok = (c == unk[key] + 1) & (f >= 1) & (f < unk[key]) & same & has_true
+        ok = (c == unk_id(key) + 1) & (f >= 1) & (f < unk_id(key)) & same & has_true
         m = ok.sum()
         if m > 0:
             lpk = F.log_softmax(logits[key].float(), -1)

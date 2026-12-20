@@ -6,7 +6,8 @@ import torch.nn.functional as F
 
 from src.core.matchup import speed_bucket_ratio
 from src.core.tensor_encoder import FIELD_DIM
-from src.training.hidden_labels import hidden_loss, unk_ids
+from src.core.tensor_encoder import unk_id
+from src.training.hidden_labels import hidden_loss
 from tests.test_matchup import A, IT, M, active, team
 
 HID = IT["<unk>"] + 1
@@ -50,7 +51,7 @@ o = run(me(400), [active(moves=atk, item="quickclaw")])
 assert near(float(o["fm_opp"][0, 0, 0]), 0.2 - 0.8), "상대 기술칸 쪽도 같은 규칙"
 
 # 스피드 구간 손실: 실제 스피드 328(풀보정 +성격) -> 구간 4, 236(무보정) -> 구간 2
-UNK = unk_ids()
+UNK = {k: unk_id(k) for k in ("move", "item", "ability")}
 cat = torch.zeros(2, 6, 11, dtype=torch.long)
 cat[..., 10] = torch.arange(1, 7)
 num = torch.zeros(2, 6, 43)
@@ -62,6 +63,6 @@ b = {"opp_team_cat": cat, "opp_team_num": num, "seq_index": torch.zeros(2, dtype
 lg = {"move": torch.zeros(2, 6, UNK["move"] + 2), "item": torch.zeros(2, 6, UNK["item"] + 2), "ability": torch.zeros(2, 6, UNK["ability"] + 2), "stat": torch.zeros(2, 6, 6), "spe": torch.zeros(2, 6, 5)}
 lg["spe"][..., 4] = 5.0
 lg["spe"][:, 1] = torch.tensor([0, 0, 5.0, 0, 0])
-_, st = hidden_loss(lg, b, UNK)
+_, st = hidden_loss(lg, b)
 assert st["spe_n"] == 12 and st["spe_acc"] == 1.0, st
 print("speed buckets OK")
