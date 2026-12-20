@@ -20,7 +20,8 @@ from poke_env.data import GenData
 
 from src.core.model import STAT_SCALE, SetBelief
 from src.core.events import to_id
-from src.core.tensor_encoder import NUM_DIM, IdMapper, unk_id
+from src.core.tensor_encoder import (CAT_ABILITY, CAT_ITEM, CAT_MOVES, CAT_SPECIES, CAT_TYPE1, CAT_TYPE2, NUM_DIM, NUM_HP, NUM_LEVEL,
+                                     NUM_SPECIES_COLUMNS, IdMapper, unk_id)
 
 TRAIN_POOLS = [("metamon", "data/team_pool_metamon.json", 0.5), ("randomset", "data/team_pool_randomset_train3.json", 0.2),
                ("rare", "data/team_pool_rare_train.json", 0.1), ("uber", "data/team_pool_randomset_uber_train.json", 0.1),
@@ -129,15 +130,15 @@ def make_batch(A, idx, hid, hidden_move_id, gen):
     item_known = (torch.rand(B, device=dev, generator=gen) < P_ITEM_KNOWN) | (item < 0)
     ab_known = (torch.rand(B, device=dev, generator=gen) < P_ABILITY_KNOWN) | (ability < 0)
     cat = torch.zeros(B, 1, 11, dtype=torch.long, device=dev)
-    cat[:, 0, 0] = torch.where(item_known & (item >= 0), item, torch.full_like(item, hid["item"]))
-    cat[:, 0, 1] = torch.where(ab_known & (ability >= 0), ability, torch.full_like(ability, hid["ability"]))
-    cat[:, 0, 2:4] = A["types"][idx]
-    cat[:, 0, 5:9] = shown
-    cat[:, 0, 10] = A["species"][idx]
+    cat[:, 0, CAT_ITEM] = torch.where(item_known & (item >= 0), item, torch.full_like(item, hid["item"]))
+    cat[:, 0, CAT_ABILITY] = torch.where(ab_known & (ability >= 0), ability, torch.full_like(ability, hid["ability"]))
+    cat[:, 0, CAT_TYPE1:CAT_TYPE2 + 1] = A["types"][idx]
+    cat[:, 0, CAT_MOVES] = shown
+    cat[:, 0, CAT_SPECIES] = A["species"][idx]
     num = torch.zeros(B, 1, NUM_DIM, device=dev)
-    num[:, 0, 11:18] = A["stats"][idx]
-    num[:, 0, 2] = 1.0                                                           # HP 100%
-    num[:, 0, 8] = 1.0                                                           # 레벨 100
+    num[:, 0, NUM_SPECIES_COLUMNS] = A["stats"][idx]
+    num[:, 0, NUM_HP] = 1.0                                                           # HP 100%
+    num[:, 0, NUM_LEVEL] = 1.0                                                           # 레벨 100
     return cat, num, dict(stat=A["stat"][idx], moves=moves, revealed=revealed, item=item, item_hidden=~item_known & (item >= 0), ability=ability, ab_hidden=~ab_known & (ability >= 0))
 
 

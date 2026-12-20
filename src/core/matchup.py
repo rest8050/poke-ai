@@ -28,7 +28,9 @@ import torch
 import torch.nn as nn
 
 from src.core.rules import IMMUNE_ABILITIES
-from src.core.tensor_encoder import EXT_START, NAME_INDEX, SIDE_EXT, load_vocab
+from src.core.tensor_encoder import (CAT_ABILITY, CAT_ITEM, CAT_MOVES, CAT_SPECIES, CAT_STATUS, CAT_TERA_TYPE, CAT_TYPE1, CAT_TYPE2, EXT_START, NAME_INDEX,
+                                     NUM_ACTIVE, NUM_BASE_HP, NUM_BASE_SPEED, NUM_BASE_STATS, NUM_BOOSTS, NUM_FAINTED, NUM_GIMMICK_ACTIVE, NUM_HP,
+                                     SIDE_EXT, load_vocab)
 
 WEATHER_OFF, TERRAIN_OFF = (0, 2, 4, 6), (12, 14, 16, 18)      # field_vec: 쾌청/비/모래/눈, 일렉트릭/그래스/사이코/미스트 (내 쪽 장판 시작 20, 상대 32: 리플렉터/빛의장막/오로라베일 각 +0/+2/+4)
 TYPE_N = 21   # 0 없음, 1~18 타입, 19 stellar, 20 <unk> (vocab과 동일) — 0/19/20은 항상 등배
@@ -181,61 +183,61 @@ class Matchup(nn.Module):
         return torch.where(s >= 0, (2 + s) / 2, 2 / (2 - s))
 
     def _stats(self, num, mine: bool, mult=None, staged: bool = True, field=None):
-        v = num[..., 11:17] * 255.0                                                # hp, atk, def, spa, spd, spe
+        v = num[..., NUM_BASE_STATS] * 255.0                                                # hp, atk, def, spa, spd, spe
         if not mine:
             v = torch.cat([2 * v[..., :1] + 204, 2 * v[..., 1:] + 99], -1)
             if mult is not None:                                                   # 세트 추정이 예측한 노력치/성격 배율 [..., 6] (hp, atk, def, spa, spd, spe)
                 v = v * mult
-        st = self._stage(num[..., 3:8]) if staged else torch.ones_like(num[..., 3:8])    # atk, def, spa, spd, spe (staged=False: 랭크 무시 = 천진 상대)
+        st = self._stage(num[..., NUM_BOOSTS]) if staged else torch.ones_like(num[..., NUM_BOOSTS])    # atk, def, spa, spd, spe (staged=False: 랭크 무시 = 천진 상대)
         if field is not None and field.size(1) >= EXT_START + 2 * SIDE_EXT:              # 활성 포켓몬의 고대활성/쿼크차지 (랭크가 아니라서 천진도 못 무시함)
             # ponytail: 인코더가 '부스트에너지를 든 채'인 포켓몬의 능력치에 미리 곱하는 것과 겹칠 수 있음 (홀드아웃에서 효과 칸과 부스트에너지 보유가 동시에 켜진 결정 0건). 겹치면 인코더 쪽 분기를 지울 것
             on = (field[:, self.pq_idx + (0 if mine else SIDE_EXT)] > 0.5).any(1).to(st.dtype)        # [B,5]
-            st = st * torch.where((num[..., 0] > 0.5)[..., None], (1.0 + on * self.pq_gain)[:, None], torch.ones_like(st))
+            st = st * torch.where((num[..., NUM_ACTIVE] > 0.5)[..., None], (1.0 + on * self.pq_gain)[:, None], torch.ones_like(st))
         return v[..., 0], v[..., 1] * st[..., 0], v[..., 2] * st[..., 1], v[..., 3] * st[..., 2], v[..., 4] * st[..., 3], v[..., 5] * st[..., 4]
 
     def _item_p(self, cat, p, ids):
         """포켓몬별 도구 확률 [B,6,len(ids)]: 도구 칸이 '숨김'(<unk>+1)이면 세트 추정 확률 p, 아니면 도구 칸의 0/1"""
-        hot = torch.stack([(cat[..., 0] == i).float() for i in ids], -1)
-        return hot if p is None else torch.where((cat[..., 0] == self.unk_item + 1)[..., None], p.float(), hot)
+        hot = torch.stack([(cat[..., CAT_ITEM] == i).float() for i in ids], -1)
+        return hot if p is None else torch.where((cat[..., CAT_ITEM] == self.unk_item + 1)[..., None], p.float(), hot)
 
     def _onehot(self, cat):
         """내 쪽 특성 id -> 원핫 [B,6,A]"""
-        return torch.nn.functional.one_hot(cat[..., 1].clamp(0, self.f_def.size(0) - 1), self.f_def.size(0)).float()
+        return torch.nn.functional.one_hot(cat[..., CAT_ABILITY].clamp(0, self.f_def.size(0) - 1), self.f_def.size(0)).float()
 
     def entry_frac(self, cat, num, field_vec, base=28, item_p=None):
         """교체해 들어올 때 내 쪽 장판에 깎이는 HP 비율 [B,6] (활성은 0). 스텔스록 1/8 x 바위 상성 + 압정 1/8,1/6,1/4(접지만), 두꺼운부츠/매직가드는 면제"""
-        tera = num[..., 9] > 0.5
-        t1 = torch.where(tera, cat[..., 9], cat[..., 2]).clamp(0, TYPE_N - 1)
-        t2 = torch.where(tera, torch.zeros_like(cat[..., 3]), cat[..., 3]).clamp(0, TYPE_N - 1)
-        ab, it = cat[..., 1], cat[..., 0]
+        tera = num[..., NUM_GIMMICK_ACTIVE] > 0.5
+        t1 = torch.where(tera, cat[..., CAT_TERA_TYPE], cat[..., CAT_TYPE1]).clamp(0, TYPE_N - 1)
+        t2 = torch.where(tera, torch.zeros_like(cat[..., CAT_TYPE2]), cat[..., CAT_TYPE2]).clamp(0, TYPE_N - 1)
+        ab, it = cat[..., CAT_ABILITY], cat[..., CAT_ITEM]
         rock = self.chart[self.rock, t1] * self.chart[self.rock, t2]
         grounded = self._grounded(cat, num, field_vec[:, GRAVITY, None] > 0.5)
         spikes = self.spikes_frac[(field_vec[:, base + 1] * 3).round().long().clamp(0, 3)][:, None]      # base: 그 쪽 장판 칸 시작 (내 쪽 28, 상대 쪽 40)
         frac = 0.125 * rock * (field_vec[:, base:base + 1] > 0.5) + spikes * grounded
         boots = self._item_p(cat, None if item_p is None else item_p[..., 6:7], [self.boots])[..., 0]      # 두꺼운부츠 확률 (숨은 도구는 세트 추정, 그 밖에는 0/1)
-        safe = (ab == self.magicguard) | (num[..., 0] > 0.5)
+        safe = (ab == self.magicguard) | (num[..., NUM_ACTIVE] > 0.5)
         return torch.where(safe, torch.zeros_like(frac), frac * (1.0 - boots))
 
     def _entry_opp(self, my_cat, my_num, opp_num, q_opp):
         """교체 후보 i가 위협이면 들어올 때 상대 활성의 (공격, 특공, 스피드) 배율 [B,6,3]. 상대 특성은 분포 q_opp [B,6,A]의 기대값"""
         B = my_cat.size(0)
         ar = torch.arange(B, device=my_cat.device)
-        oa = opp_num[..., 0].argmax(1)
+        oa = opp_num[..., NUM_ACTIVE].argmax(1)
         q_act = q_opp[ar, oa]                                                      # [B,A]
         cur = (opp_num[ar, oa][:, [3, 5, 7]] * 6).round()                           # 상대 활성의 (공격, 특공, 스피드) 현재 랭크 [B,3]
         new = (cur[..., None] + self.deltas).clamp(-6, 6)                           # [B,3,5]
         ratio = self._stage(new / 6) / self._stage(cur / 6)[..., None]              # [B,3,5]
         p = torch.einsum("ba,akd->bkd", q_act, self.intim_delta)                    # [B,3,5] 변화 후보별 확률
         factor = (p * ratio).sum(-1)                                                # [B,3]
-        cand = (self.is_intim[my_cat[..., 1].clamp(0, self.is_intim.size(0) - 1)] > 0) & (my_num[..., 0] < 0.5) & (my_num[..., 11] > 0) & (my_num[..., 1] < 0.5)
+        cand = (self.is_intim[my_cat[..., CAT_ABILITY].clamp(0, self.is_intim.size(0) - 1)] > 0) & (my_num[..., NUM_ACTIVE] < 0.5) & (my_num[..., NUM_BASE_HP] > 0) & (my_num[..., NUM_FAINTED] < 0.5)
         return torch.where(cand[..., None], factor[:, None, :], torch.ones(B, 6, 3, device=my_cat.device))
 
     def _grounded(self, cat, num, gravity=None):
         """접지 여부 [B,6]: 비행 타입(테라면 테라 타입)/부유/풍선이 아님"""
-        tera = num[..., 9] > 0.5
-        t1 = torch.where(tera, cat[..., 9], cat[..., 2])
-        t2 = torch.where(tera, torch.zeros_like(cat[..., 3]), cat[..., 3])
-        g = (t1 != self.flying) & (t2 != self.flying) & (cat[..., 1] != self.levitate) & (cat[..., 0] != self.balloon)
+        tera = num[..., NUM_GIMMICK_ACTIVE] > 0.5
+        t1 = torch.where(tera, cat[..., CAT_TERA_TYPE], cat[..., CAT_TYPE1])
+        t2 = torch.where(tera, torch.zeros_like(cat[..., CAT_TYPE2]), cat[..., CAT_TYPE2])
+        g = (t1 != self.flying) & (t2 != self.flying) & (cat[..., CAT_ABILITY] != self.levitate) & (cat[..., CAT_ITEM] != self.balloon)
         return g if gravity is None else g | gravity          # 중력: 모두 접지
 
     def _pair(self, att_cat, att_num, att_mv, att_mine, q_att, def_cat, def_num, def_mine, q_def, att_mult=None, def_mult=None, entry=None, cand_f=None, mid=None, field=None, att_item_p=None, def_item_p=None):
@@ -253,7 +255,7 @@ class Matchup(nn.Module):
         pa, pd = self._item_p(att_cat, att_item_p, self.prob_items), self._item_p(def_cat, def_item_p, self.prob_items)          # [B,6,7]
         mv = att_mv.reshape(B, 6 * K, -1)
         bp, kind, mt = mv[..., 0] * 200.0, mv[..., 4], (mv[..., 6] * 20.0).round().long().clamp(0, TYPE_N - 1)
-        a_present = (att_num[..., 11] > 0) & (att_num[..., 1] < 0.5)
+        a_present = (att_num[..., NUM_BASE_HP] > 0) & (att_num[..., NUM_FAINTED] < 0.5)
         revealed = (att_mv.abs().sum(-1).reshape(B, 6 * K) > 0) & rep(a_present.float())[:, 0].bool()
         damaging = revealed & (bp > 0) & (kind < 0.85)                             # [B,24]
         phys = (kind < 0.5)[:, None]
@@ -272,10 +274,10 @@ class Matchup(nn.Module):
         W = lambda k: bx(wx[:, k]) * calm
         scr = field[:, (20 if def_mine else 32):][:, (0, 2, 4)] > 0.5              # [B,3] 방어측 리플렉터/빛의장막/오로라베일
         # 공격측: 타입(웨더볼/테라버스트/-ate)/자속/테라/화상/정밀기술
-        tera = rep(att_cat[..., 9])
-        tera_on = rep((att_num[..., 9] > 0.5).float()).bool()
-        base_t = self.sp_types[att_cat[..., 10].clamp(0, self.sp_types.size(0) - 1)]       # [B,6,2] 관측 타입 칸은 테라하면 테라 타입으로 덮임
-        t1, t2 = torch.where(tera_on, rep(base_t[..., 0]), rep(att_cat[..., 2])), torch.where(tera_on, rep(base_t[..., 1]), rep(att_cat[..., 3]))
+        tera = rep(att_cat[..., CAT_TERA_TYPE])
+        tera_on = rep((att_num[..., NUM_GIMMICK_ACTIVE] > 0.5).float()).bool()
+        base_t = self.sp_types[att_cat[..., CAT_SPECIES].clamp(0, self.sp_types.size(0) - 1)]       # [B,6,2] 관측 타입 칸은 테라하면 테라 타입으로 덮임
+        t1, t2 = torch.where(tera_on, rep(base_t[..., 0]), rep(att_cat[..., CAT_TYPE1])), torch.where(tera_on, rep(base_t[..., 1]), rep(att_cat[..., CAT_TYPE2]))
         mt_ = mt[:, None]
         wtype = torch.stack([(W(k) > 0.5).long() * self.weather_type[k] for k in range(4)]).amax(0)     # [B,6,6K] 날씨 타입 (없거나 클라우드나인/에어록이면 0)
         mt_ = torch.where(mf("weatherball").bool() & (wtype > 0), wtype, mt_)
@@ -288,13 +290,13 @@ class Matchup(nn.Module):
         stab = torch.where(tera_hit & cur, 2.0, (cur | tera_hit).float() * 0.5 + 1.0)
         ad = ra("adaptability") * torch.where(tera_on, mt_ == tera, cur).float()   # 적응력: 현재 타입(테라면 테라 타입)과 일치
         stab = (1 - ad) * stab + ad * torch.where(stab >= 2.0, 2.25, 2.0)
-        burned = rep((att_cat[..., 4] == self.burn).float()) * phys.float() * (1 - ra("guts")) * (1 - mf("facade"))
-        hp_a, a_stat = rep(att_num[..., 2]), rep(self.st_any[att_cat[..., 4].clamp(0, self.st_any.size(0) - 1)])
+        burned = rep((att_cat[..., CAT_STATUS] == self.burn).float()) * phys.float() * (1 - ra("guts")) * (1 - mf("facade"))
+        hp_a, a_stat = rep(att_num[..., NUM_HP]), rep(self.st_any[att_cat[..., CAT_STATUS].clamp(0, self.st_any.size(0) - 1)])
         # 기본 위력: 기술별 규칙 -> 테라 하한 60 -> 정밀기술 -> 특성/날씨/지형 배율
-        ai0 = rep(att_cat[..., 0]).clamp(0, self.item_type.size(0) - 1)
+        ai0 = rep(att_cat[..., CAT_ITEM]).clamp(0, self.item_type.size(0) - 1)
         bp_eff = bp[:, None]
         bp_eff = torch.where(mf("hpbp").bool(), 150.0 * hp_a, bp_eff)
-        bp_eff = torch.where(mf("boostbp").bool(), 20.0 + 20.0 * rep((att_num[..., 3:8] * 6).round().clamp_min(0).sum(-1)), bp_eff)
+        bp_eff = torch.where(mf("boostbp").bool(), 20.0 + 20.0 * rep((att_num[..., NUM_BOOSTS] * 6).round().clamp_min(0).sum(-1)), bp_eff)
         bp_eff = bp_eff * (1.0 + mf("weatherball") * (wtype > 0).float())
         priority, multi = (mv[..., 3] * 7).round()[:, None], (mv[..., 10] > 0)[:, None]
         floor = tera_hit & (bp_eff < 60) & (priority <= 0) & ~multi & (mf("hpbp") == 0)
@@ -302,27 +304,27 @@ class Matchup(nn.Module):
         p_tech = rep(torch.einsum("bia,a->bi", q_att, self.is_tech))               # [B,1,6K]
         bp_eff = bp_eff * (1.0 + 0.5 * p_tech * (bp_eff.round() <= 60).float())      # 위력은 정수라 부동소수 오차는 반올림으로 흡수
         bp_eff = bp_eff * (1.0 + sum(ra(n) * (m - 1.0) * mf(tag) for n, (tag, m) in ATT_TAG.items())) * (1.0 + 0.2 * ate.float())
-        bp_eff = bp_eff * (1.0 + 0.2 * ((self.item_type[ai0] == mt_) & (mt_ > 0)).float() + 0.2 * self.item_mask[ai0] * rep(self.is_oger[att_cat[..., 10].clamp(0, self.is_oger.size(0) - 1)]))
+        bp_eff = bp_eff * (1.0 + 0.2 * ((self.item_type[ai0] == mt_) & (mt_ > 0)).float() + 0.2 * self.item_mask[ai0] * rep(self.is_oger[att_cat[..., CAT_SPECIES].clamp(0, self.is_oger.size(0) - 1)]))
         grav = field[:, GRAVITY, None] > 0.5                                       # [B,1]
         g_att, g_def = rep(self._grounded(att_cat, att_num, grav).float()), self._grounded(def_cat, def_num, grav).float()[..., None]       # [B,1,6K], [B,6,1]
         is_t = lambda n: (mt_ == T[n]).float()
         bp_eff = bp_eff * (1.0 + 0.5 * (W(0) * is_t("fire") + W(1) * is_t("water")) - 0.5 * (W(1) * is_t("fire") + W(0) * is_t("water")))
         bp_eff = bp_eff * (1.0 + 0.3 * g_att * (bx(tr[:, 0]) * is_t("electric") + bx(tr[:, 1]) * is_t("grass") + bx(tr[:, 2]) * is_t("psychic")))
         bp_eff = bp_eff * (1.0 - 0.5 * mf("solar") * calm * bx(wx[:, 1:].amax(1)))        # 쏠라빔/블레이드: 비/모래/눈이면 반감
-        bp_eff = bp_eff * (1.0 + 0.5 * mf("expandingforce") * g_att * bx(tr[:, 2])) * (1.0 + mf("acrobatics") * rep((att_cat[..., 0] == 0).float()))
+        bp_eff = bp_eff * (1.0 + 0.5 * mf("expandingforce") * g_att * bx(tr[:, 2])) * (1.0 + mf("acrobatics") * rep((att_cat[..., CAT_ITEM] == 0).float()))
         bp_eff = bp_eff * (1.0 + mf("facade") * a_stat)                            # [B,1,6K]
-        d_item = def_cat[..., 0][..., None]                                        # [B,6,1]
+        d_item = def_cat[..., CAT_ITEM][..., None]                                        # [B,6,1]
         d_known = (d_item > 0).float()                                             # 도구가 있음: 공개된 도구 + 아직 안 드러난 도구 (거의 항상 들고 있음). 0 = 없다고 확인됨
-        d_stat = def_cat[..., 4].clamp(0, self.st_any.size(0) - 1)
+        d_stat = def_cat[..., CAT_STATUS].clamp(0, self.st_any.size(0) - 1)
         bp_eff = bp_eff * (1.0 + 0.5 * mf("knockoff") * d_known) * (1.0 + mf("hex") * self.st_any[d_stat][..., None]) * (1.0 + mf("venoshock") * self.st_psn[d_stat][..., None])
         bp_eff = bp_eff * (1.0 + mf("risingvoltage") * g_def * bx(tr[:, 0])) * (1.0 - 0.5 * mf("groundhalf") * g_def * bx(tr[:, 1]))        # [B,6,6K]
         bp_eff = bp_eff * (1.0 - 0.5 * is_t("dragon") * g_def * bx(tr[:, 3]))       # 미스트필드: 접지한 방어측은 드래곤 기술 반감
         # 공격 능력치: 랭크 포함, 천진 방어측은 랭크 무시, 위협 입장 보정, 바디프레스/속임수는 쓰는 능력치가 다름, 도구/특성 배율
         A = torch.where(phys, rep(a_atk), rep(a_spa))                              # [B,1,6K]
-        A = torch.where((def_cat[..., 1] == self.unaware)[..., None], torch.where(phys, rep(a_atk_raw), rep(a_spa_raw)), A)     # [B,6,6K]
+        A = torch.where((def_cat[..., CAT_ABILITY] == self.unaware)[..., None], torch.where(phys, rep(a_atk_raw), rep(a_spa_raw)), A)     # [B,6,6K]
         if cand_f is not None:
             f = torch.where(phys, cand_f[0][:, :, None], cand_f[1][:, :, None])    # [B,6,6K]
-            A = A * torch.where(rep((att_num[..., 0] > 0.5).float()).bool(), f, torch.ones_like(f))
+            A = A * torch.where(rep((att_num[..., NUM_ACTIVE] > 0.5).float()).bool(), f, torch.ones_like(f))
         A = torch.where(mf("bodypress").bool(), rep(a_def), A)
         A = torch.where(mf("foulplay").bool(), d_atk[..., None], A)
         A = A * (1.0 + 0.5 * torch.where(phys, rep(pa[..., 0]), rep(pa[..., 1])))
@@ -330,14 +332,14 @@ class Matchup(nn.Module):
         A = A * (1.0 - 0.25 * torch.where(phys, dn("tabletsofruin"), dn("vesselofruin")))
         A = A * (1.0 + sum(ra(n) * (m - 1.0) * is_t(t) for n, (t, m) in TYPE_BOOST.items()))
         # 총대장: 쓰러진 아군 한 마리당 x0.1 (최대 5). ponytail: 실제로는 등장한 시점의 수로 고정되지만 지금 쓰러진 수로 근사
-        bp_eff = bp_eff * (1.0 + 0.1 * ra("supremeoverlord") * rep((att_num[..., 1] > 0.5).float().sum(1, keepdim=True).clamp(max=5).expand(-1, 6)))
+        bp_eff = bp_eff * (1.0 + 0.1 * ra("supremeoverlord") * rep((att_num[..., NUM_FAINTED] > 0.5).float().sum(1, keepdim=True).clamp(max=5).expand(-1, 6)))
         # 방어측: 타입(테라면 테라 타입 하나)/능력치/특성 배율 (면역, 두꺼운지방)
-        d_t1 = torch.where(def_num[..., 9] > 0.5, def_cat[..., 9], def_cat[..., 2])[..., None]   # [B,6,1]
-        d_t2 = torch.where(def_num[..., 9] > 0.5, torch.zeros_like(def_cat[..., 3]), def_cat[..., 3])[..., None]
+        d_t1 = torch.where(def_num[..., NUM_GIMMICK_ACTIVE] > 0.5, def_cat[..., CAT_TERA_TYPE], def_cat[..., CAT_TYPE1])[..., None]   # [B,6,1]
+        d_t2 = torch.where(def_num[..., NUM_GIMMICK_ACTIVE] > 0.5, torch.zeros_like(def_cat[..., CAT_TYPE2]), def_cat[..., CAT_TYPE2])[..., None]
         gm = grav[:, :, None] & (mt_ == self.ground)                               # 중력 아래 땅 기술: 비행 타입/부유/풍선 면역이 사라짐
         fix = lambda d: torch.where(gm & (d == self.flying), T["normal"], d.expand(-1, -1, 6 * K))        # 비행 -> 일반(땅 상성 1배)
         eff = self.chart[mt_.expand(-1, 6, -1), fix(d_t1).clamp(0, TYPE_N - 1)] * self.chart[mt_.expand(-1, 6, -1), fix(d_t2).clamp(0, TYPE_N - 1)]
-        eff = torch.where((def_cat[..., 0] == self.balloon)[..., None] & (mt_ == self.ground) & ~gm, torch.zeros_like(eff), eff)
+        eff = torch.where((def_cat[..., CAT_ITEM] == self.balloon)[..., None] & (mt_ == self.ground) & ~gm, torch.zeros_like(eff), eff)
         by_type = torch.einsum("bia,at->bit", q_def, self.f_def)                    # [B,6,T] 방어측 특성의 타입별 배율 기대값
         by_type_g = torch.einsum("bia,at->bit", q_def, self.f_def_grav)
         eff = eff * torch.pow(4.0, mf("freezedry") * ((d_t1 == T["water"]).float() + (d_t2 == T["water"]).float()))        # 프리즈드라이: 물 타입에 효과가 굉장함
@@ -345,9 +347,9 @@ class Matchup(nn.Module):
         eff = eff * torch.where(gm, by_type_g.gather(2, mt_.expand(-1, 6, -1)), by_type.gather(2, mt_.expand(-1, 6, -1)))
         use_def = phys | mf("psyshock").bool()                                     # 사이코쇼크 계열은 특수 공격이 방어를 겨냥
         D = torch.where(use_def, d_def[..., None], d_spd[..., None])               # [B,6,1] -> [B,6,6K]
-        D = torch.where(rep((att_cat[..., 1] == self.unaware).float()).bool(), torch.where(use_def, d_def_raw[..., None], d_spd_raw[..., None]), D)
+        D = torch.where(rep((att_cat[..., CAT_ABILITY] == self.unaware).float()).bool(), torch.where(use_def, d_def_raw[..., None], d_spd_raw[..., None]), D)
         d_is = lambda n: ((d_t1 == T[n]) | (d_t2 == T[n])).float()
-        nfe = self.nfe[def_cat[..., 10].clamp(0, self.nfe.size(0) - 1)][..., None]
+        nfe = self.nfe[def_cat[..., CAT_SPECIES].clamp(0, self.nfe.size(0) - 1)][..., None]
         D = D * (1.0 + 0.5 * (pd[..., 3:4] * (~use_def).float() + pd[..., 4:5] * (nfe > 0).float()))
         D = D * (1.0 + 0.5 * W(2) * d_is("rock") * (~use_def).float() + 0.5 * W(3) * d_is("ice") * use_def.float())
         D = D * (1.0 + use_def.float() * (dn("furcoat") + 0.5 * dn("marvelscale") * self.st_any[d_stat][..., None] - 0.25 * ra("swordofruin")) - 0.25 * (~use_def).float() * ra("beadsofruin"))
@@ -356,21 +358,21 @@ class Matchup(nn.Module):
         hits = (1.0 + 4.0 * mv[..., 10])[:, None]                                  # 다단히트: 효과 특징[2] = (기대 타수 - 1)/4 (5타 상한; 트리플악셀은 위력 상승을 반영한 5.23타, 다단히트 아닌 기술은 1). 타마다 따로 계산한 피해의 합이라 최종 데미지에 곱함
         # 최종 배율: 생명의구슬, 벽, 멀티스케일, 단단한바위 계열, 색안경/뉴로포스, 얼음비늘/퍼프/펑크록 방어, 얼음얼굴(물리 한 방 무효)
         screen = torch.where(phys, scr[:, 0, None, None] | scr[:, 2, None, None], scr[:, 1, None, None] | scr[:, 2, None, None]).float()
-        full_hp = (def_num[..., 2:3] >= 0.999).float()
+        full_hp = (def_num[..., NUM_HP, None] >= 0.999).float()
         fin = (1.0 + (5324 / 4096 - 1.0) * rep(pa[..., 2])) * (1.0 - 0.5 * screen) * (1.0 - 0.5 * (dn("multiscale") + dn("shadowshield")) * full_hp)
         fin = fin * (1.0 - 0.25 * (dn("solidrock") + dn("filter") + dn("prismarmor")) * (chart_eff > 1).float()) * (1.0 - 0.5 * dn("icescales") * (~phys).float())
         fin = fin * (1.0 - 0.5 * dn("fluffy") * mf("contact")) * (1.0 - 0.5 * dn("punkrock") * mf("sound")) * (1.0 + ra("tintedlens") * ((chart_eff < 1) & (chart_eff > 0)).float())
         fin = fin * (1.0 + 0.25 * ra("neuroforce") * (chart_eff > 1).float())
-        fin = fin * (1.0 - dn("iceface") * (def_cat[..., 10] == self.eiscue).float()[..., None] * phys.float())
+        fin = fin * (1.0 - dn("iceface") * (def_cat[..., CAT_SPECIES] == self.eiscue).float()[..., None] * phys.float())
         dmg = base * stab * eff * (1.0 - 0.5 * burned) * hits * fin                # 최댓값(랜덤 1.0) 기준
         hp = d_hp[..., None].clamp_min(1.0)
-        cur = hp * (def_num[..., 2:3] if entry is None else (def_num[..., 2:3] - entry[..., None]).clamp_min(0.0))      # 장판에 깎인 뒤 HP
+        cur = hp * (def_num[..., NUM_HP, None] if entry is None else (def_num[..., NUM_HP, None] - entry[..., None]).clamp_min(0.0))      # 장판에 깎인 뒤 HP
         dm = damaging[:, None]
         frac = torch.where(dm, dmg * 0.925 / hp, torch.zeros_like(dmg))
         full = (cur >= hp * 0.999).float() * (hits <= 1.0).float()                  # 만피(장판에 깎인 뒤 기준)이고 한 번 치는 기술일 때만 버팀
         p_surv = (torch.einsum("bia,a->bi", q_def, self.is_sturdy) + pd[..., 5]).clamp(max=1.0)[..., None] * full      # 옹골참/기합의띠 (숨은 띠는 세트 추정 확률)
         ko = torch.where(dm, ((1.0 - cur / dmg.clamp_min(1e-6)) / 0.15).clamp(0.0, 1.0), torch.zeros_like(dmg)) * (1.0 - p_surv)      # 난수 0.85~1.0 중 쓰러뜨리는 비율 (0 = 최대로 떠도 못 잡음, 1 = 확정)
-        d_ok = ((def_num[..., 11] > 0) & (def_num[..., 1] < 0.5))[..., None]       # 방어측이 없거나 기절이면 0
+        d_ok = ((def_num[..., NUM_BASE_HP] > 0) & (def_num[..., NUM_FAINTED] < 0.5))[..., None]       # 방어측이 없거나 기절이면 0
         out = torch.stack([torch.where(dm, eff / 4.0, torch.zeros_like(eff)), frac.clamp(max=1.5) / 1.5, ko, dm.expand_as(eff).float()], -1)
         return out * d_ok[..., None].float()
 
@@ -381,12 +383,12 @@ class Matchup(nn.Module):
         ent = self.entry_frac(my_cat, my_num, field_vec)
         q_opp = opp_ab_prob
         entry_opp = self._entry_opp(my_cat, my_num, opp_num, q_opp)
-        D = self._pair(opp_cat, opp_num, opp_mv, False, q_opp, my_cat, my_num, True, q_my, att_mult=opp_mult, entry=ent, cand_f=(entry_opp[..., 0], entry_opp[..., 1]), mid=opp_cat[..., 5:9], field=field_vec, att_item_p=opp_item_p)      # 내 포켓몬이 맞음
-        O = self._pair(my_cat, my_num, my_mv, True, q_my, opp_cat, opp_num, False, q_opp, def_mult=opp_mult, entry=self.entry_frac(opp_cat, opp_num, field_vec, 40, opp_item_p), mid=my_cat[..., 5:9], field=field_vec, def_item_p=opp_item_p)                          # 상대 포켓몬이 맞음
-        my_act, opp_act = my_num[..., 0].argmax(1), opp_num[..., 0].argmax(1)
+        D = self._pair(opp_cat, opp_num, opp_mv, False, q_opp, my_cat, my_num, True, q_my, att_mult=opp_mult, entry=ent, cand_f=(entry_opp[..., 0], entry_opp[..., 1]), mid=opp_cat[..., CAT_MOVES], field=field_vec, att_item_p=opp_item_p)      # 내 포켓몬이 맞음
+        O = self._pair(my_cat, my_num, my_mv, True, q_my, opp_cat, opp_num, False, q_opp, def_mult=opp_mult, entry=self.entry_frac(opp_cat, opp_num, field_vec, 40, opp_item_p), mid=my_cat[..., CAT_MOVES], field=field_vec, def_item_p=opp_item_p)                          # 상대 포켓몬이 맞음
+        my_act, opp_act = my_num[..., NUM_ACTIVE].argmax(1), opp_num[..., NUM_ACTIVE].argmax(1)
         out = {"def": D, "off": O, "entry_opp": entry_opp, "entry_frac": ent}
         out.update(self._speed(my_cat, my_num, my_mv, opp_cat, opp_num, opp_mv, field_vec, q_my, q_opp, opp_item_prob, opp_mult, my_act, opp_act, opp_spe_p, opp_order_p))
-        hp_act = my_num[ar, my_act, 2]
+        hp_act = my_num[ar, my_act, NUM_HP]
         out["exit_heal"] = (q_my[ar, my_act] @ self.is_regen) * torch.clamp(1 - hp_act, max=1 / 3)
         return out
 
@@ -397,19 +399,19 @@ class Matchup(nn.Module):
         ar = torch.arange(B, device=dev)
         on = field_vec[:, list(WEATHER_OFF) + [TERRAIN_OFF[0]]] > 0.5            # [B,5] WEATHER_SPEED 순서: 쾌청/비/모래/눈/일렉트릭필드
         tr = (field_vec[:, TRICK_ROOM] > 0.5).float()
-        par_f = lambda cat: torch.where(cat[..., 4] == self.par, 0.5, 1.0)
+        par_f = lambda cat: torch.where(cat[..., CAT_STATUS] == self.par, 0.5, 1.0)
         # 날씨 특성 배율: 내 쪽은 확정(1 또는 2), 상대는 2가 될 확률
         w_my = torch.einsum("bia,aw->biw", q_my, self.weather_speed)               # [B,6,5] 0/1
         w_opp = torch.einsum("bia,aw->biw", q_opp, self.weather_speed)             # [B,6,5] 확률
         pick = lambda w: (w * on[:, None].float()).amax(-1)
         pw_my, pw_opp = pick(w_my), pick(w_opp)
         spe_my = self._stats(my_num, True, field=field_vec)[5] * par_f(my_cat) * torch.where(field_vec[:, TAILWIND_MY, None] > 0.5, 2.0, 1.0)
-        spe_my = spe_my * (1.0 + pw_my) * torch.where(my_cat[..., 0] == self.scarf, 1.5, 1.0)                  # 확정이라 기대값이 곧 값
+        spe_my = spe_my * (1.0 + pw_my) * torch.where(my_cat[..., CAT_ITEM] == self.scarf, 1.5, 1.0)                  # 확정이라 기대값이 곧 값
         spe_opp = self._stats(opp_num, False, None if opp_spe_p is not None else opp_mult, field=field_vec)[5] * par_f(opp_cat) * torch.where(field_vec[:, TAILWIND_OPP, None] > 0.5, 2.0, 1.0)     # 불확실 배율 제외
         if opp_spe_p is None:
             ratio, p_k = torch.ones(B, 6, 1, device=dev), torch.ones(B, 6, 1, device=dev)
         else:
-            ratio, p_k = speed_bucket_ratio(opp_num[..., 16] * 255.0), opp_spe_p.float()               # [B,6,5]
+            ratio, p_k = speed_bucket_ratio(opp_num[..., NUM_BASE_SPEED] * 255.0), opp_spe_p.float()               # [B,6,5]
         K = ratio.size(-1)
         # 상대 조합 8개: (날씨 특성, 스카프, 장난꾸러기) 있음/없음, 조합마다 스피드 세트 구간 K개 -> 8K개 (조합이 바깥, 구간이 안쪽 순서)
         pu = torch.stack([pw_opp, p_scarf, torch.einsum("bia,a->bi", q_opp, self.is_prank)], -1)         # [B,6,3] 상대 각 마리의 불확실 요인 확률
@@ -420,15 +422,15 @@ class Matchup(nn.Module):
         # 우선도
         pri = lambda mv: (mv[..., 3] * 7).round()                                    # [B,6,4]
         is_status = lambda mv: mv[..., 4] > 0.85
-        revealed = lambda mv, num: (mv.abs().sum(-1) > 0) & (num[..., 11:12] > 0)
+        revealed = lambda mv, num: (mv.abs().sum(-1) > 0) & (num[..., NUM_BASE_HP, None] > 0)
         my_pri, my_st, my_rev = pri(my_mv), is_status(my_mv), revealed(my_mv, my_num)
         op_pri, op_st, op_rev = pri(opp_mv), is_status(opp_mv), revealed(opp_mv, opp_num)
         prank_my = torch.einsum("bia,a->bi", q_my, self.is_prank)
         my_pri_eff = my_pri + prank_my[..., None] * my_st.float()                                  # [B,6,4] 확정
         # 타입: 악 타입 대상은 장난꾸러기 변화기 실패
         def is_dark(cat, num, act):
-            tera = num[ar, act, 9] > 0.5
-            t1 = torch.where(tera, cat[ar, act, 9], cat[ar, act, 2]); t2 = torch.where(tera, torch.zeros_like(cat[ar, act, 3]), cat[ar, act, 3])
+            tera = num[ar, act, NUM_GIMMICK_ACTIVE] > 0.5
+            t1 = torch.where(tera, cat[ar, act, CAT_TERA_TYPE], cat[ar, act, CAT_TYPE1]); t2 = torch.where(tera, torch.zeros_like(cat[ar, act, CAT_TYPE2]), cat[ar, act, CAT_TYPE2])
             return (t1 == self.dark) | (t2 == self.dark)
         dark_opp_act, dark_my_act = is_dark(opp_cat, opp_num, opp_act), is_dark(my_cat, my_num, my_act)
         # 같은 우선도 안의 순서를 바꾸는 도구/특성 (Showdown의 소수 우선도 +0.1 / -0.1): 먼저 = 선제공격손톱 20%, 퀵드로 30%(공격기), 후공열매(HP 1/4 이하),
@@ -436,7 +438,7 @@ class Matchup(nn.Module):
         def frac(cat, num, q_ab, st, item_p):                                         # st: 변화기 여부 [B,6,J] -> (먼저 확률, 나중 확률) [B,6,J]
             ip = self._item_p(cat, item_p, self.order_items)
             ab = lambda f: torch.einsum("bia,a->bi", q_ab, f)[..., None]
-            up = 1 - (1 - 0.2 * ip[..., 0:1]) * (1 - 0.3 * ab(self.is_qdraw) * (~st).float()) * (1 - ip[..., 1:2] * (num[..., 2:3] <= 0.25).float())
+            up = 1 - (1 - 0.2 * ip[..., 0:1]) * (1 - 0.3 * ab(self.is_qdraw) * (~st).float()) * (1 - ip[..., 1:2] * (num[..., NUM_HP, None] <= 0.25).float())
             lag = (ip[..., 2:3] + ip[..., 3:4] + ab(self.is_stall) + ab(self.is_myc) * st.float()).clamp(max=1.0)
             return up * (1 - lag), lag
         base_st = torch.zeros(B, 6, 1, dtype=torch.bool, device=dev)                  # 비교 기준인 '우선도 0 기술'은 공격기로 봄
@@ -453,7 +455,7 @@ class Matchup(nn.Module):
         s1 = torch.where(cmp_p != 0, cmp_p, order(um, lm, uo, lo, cmp_s))
         fm_my = (s1 * w_oa[:, None, None, :]).sum(-1)
         fail = (prank_my[..., None] > 0) & my_st & dark_opp_act[:, None, None]
-        fm_my = torch.where(my_rev & ~fail, fm_my, torch.zeros_like(fm_my)) * (my_num[..., 11:12] > 0).float()
+        fm_my = torch.where(my_rev & ~fail, fm_my, torch.zeros_like(fm_my)) * (my_num[..., NUM_BASE_HP, None] > 0).float()
         # (2) 상대 드러난 기술칸 vs 내 활성 (상대 각 마리의 조합 8개)
         op_pri_c = op_pri[..., None] + bits[:, 2] * op_st.float()[..., None]        # [B,6,4,8]
         cmp_p = torch.sign(op_pri_c)                                                         # 내 활성의 우선도 0 기술 기준

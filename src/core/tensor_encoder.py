@@ -206,6 +206,11 @@ MOVE_EFFECT_NAMES = [
 ]
 MOVE_EFFECT_DIM = len(MOVE_EFFECT_NAMES)
 MOVE_NUM_DIM = 9 + MOVE_EFFECT_DIM  # 기본 수치 7 + 상대 액티브 배율 1 + 부가효과 + 선공권 우열(끝에 추가)
+# my_m_num / opp_m_num 열 [.., MOVE_NUM_DIM]
+MOVE_BASE = slice(0, 7)                          # extract_move_features의 7개 (위력/명중/PP/우선도/분류/부가효과/타입)
+MOVE_EFFECTIVENESS = 7                           # 상대 활성 포켓몬에 대한 상성 배율 (상대에 따라 달라짐)
+MOVE_EFFECTS = slice(8, 8 + MOVE_EFFECT_DIM)     # move_effect_features (MOVE_EFFECT_NAMES 순서)
+MOVE_PRIORITY_EDGE = MOVE_NUM_DIM - 1            # 선공권 우열: 인코더는 0으로 두고 matchup이 계산
 
 # Showdown 데이터에 필드가 없고 코드로만 구현된 효과 (poke-engine choice_effects.rs 와 같은 방식으로 목록 보완)
 _HAZARD_SET_EXTRA = {"ceaselessedge", "stoneaxe"}
@@ -481,20 +486,27 @@ def _move_obj(move_id: str):
         return None
 
 
-# my_num / opp_num 레이아웃 [.., 23]
-#   0~11 배틀 수치, 12~18 종족값, 19 도구 추론됨, 20 특성 추론됨, 21 추론 기술 수/4, 22 팀 프리뷰로만 확인
-# my_cat / opp_cat 레이아웃 [.., 10]
-#   0 item, 1 ability, 2 type1, 3 type2, 4 status, 5~8 moves, 9 tera type
-# my_num / opp_num 레이아웃 [.., BASE_NUM] (죽은 칸 정리 후):
-#   0 필드 위, 1 기절, 2 HP비율, 3~7 공/방/특공/특방/스피드 랭크, 8 레벨, 9 기믹 활성, 10 기믹 사용가능,
-#   11 종족값(또는 내 쪽은 아는 경우 실능력치) HP, 12~16 공/방/특공/특방/스피드, 17 몸무게,
-#   18 아직 팀프리뷰로만 보임(상대 전용) — 뒤 SLOT_DIM칸은 상대 슬롯별 증거 (events.py), 그 뒤 MON_EXT칸은 행동/카운터 (아래 MON_EXT). 팀 프리뷰로만 아는 상대 포켓몬의 HP는 1.0 (교사와 같음)
+# my_cat / opp_cat 열 [.., CAT_DIM]: vocab.json 번호
+CAT_ITEM, CAT_ABILITY, CAT_TYPE1, CAT_TYPE2, CAT_STATUS = 0, 1, 2, 3, 4
+CAT_MOVES = slice(5, 9)                          # 기술 4칸
+CAT_TERA_TYPE, CAT_SPECIES = 9, 10               # 종 id는 상대 쪽만 모델이 씀
+# my_num / opp_num 열 [.., NUM_DIM]: 앞 BASE_NUM칸은 아래, 그 뒤 SLOT_DIM칸은 상대 슬롯별 증거 (events.py), 그 뒤 MON_EXT칸은 행동/카운터
+NUM_ACTIVE, NUM_FAINTED, NUM_HP = 0, 1, 2       # 필드 위, 기절, HP 비율 (팀 프리뷰로만 아는 상대 포켓몬은 1.0, 교사와 같음)
+NUM_BOOSTS = slice(3, 8)                         # 공/방/특공/특방/스피드 랭크/6
+NUM_LEVEL, NUM_GIMMICK_ACTIVE, NUM_GIMMICK_AVAILABLE = 8, 9, 10   # 기믹 활성: 테라스탈/메가 1, 다이맥스 남은 턴/3
+NUM_BASE_STATS = slice(11, 17)                   # 종족값(내 쪽은 알면 실능력치) HP/공/방/특공/특방/스피드 /255
+NUM_BASE_HP, NUM_BASE_SPEED, NUM_WEIGHT = 11, 16, 17
+NUM_SPECIES_COLUMNS = slice(11, 18)              # 종에서 정해지는 열 (능력치 6 + 몸무게)
+NUM_PREVIEW_ONLY = 18                            # 아직 팀 프리뷰로만 보임 (상대 전용)
 BASE_NUM = 19
 # 포켓몬별 추가 수치 (BASE_NUM + SLOT_DIM 뒤): 교사(Foul Play)가 엔진에 넘기는 행동/카운터 정보
 #   0 등장 직후 첫 턴, 1 등장 후 경과 턴/10, 2 수면 카운터/3, 3 맹독 카운터/15, 4 방어 연속/4, 5 반동으로 쉬는 중,
 #   6~11 마지막 행동 원핫 (기술칸 0~3, 교체, 없음), 12~15 등장 후 쓴 기술 (기술칸 0~3)  -- 활성 포켓몬만 값이 있음 (카운터는 교체 후보도)
 MON_EXT = 16
-NUM_DIM, CAT_DIM = BASE_NUM + SLOT_DIM + MON_EXT, 11  # 카테고리 [0..9]=도구/특성/타입/상태/기술/테라, [10]=종 ID (상대만 모델이 씀)
+NUM_DIM, CAT_DIM = BASE_NUM + SLOT_DIM + MON_EXT, 11
+NUM_SLOT_EVIDENCE = slice(BASE_NUM, BASE_NUM + SLOT_DIM)
+NUM_MON_EXT = slice(BASE_NUM + SLOT_DIM, NUM_DIM)
+NUM_BATTLE_DIM = NUM_DIM - 7                     # 종에서 정해지는 7열(NUM_SPECIES_COLUMNS)을 뺀 배틀 상황 수치
 # 양쪽 활성 포켓몬의 행동 제약 효과 (field_vec 뒤쪽 열, 내 쪽 다음 상대 쪽): 기술을 막는 효과 3 + 교체를 막는 효과 1 + 남은 턴 비율 3
 # (트집·기술 고정·교감은 poke-env가 효과로 안 남기거나 데이터에 거의 없어서 뺌: 난동 같은 고정은 합법 마스크가 "기술 1개만 가능"으로 알려 줌)
 # 남은 턴 = (지속 턴 - poke-env 카운터) / 지속 턴. 카운터는 시작 때 0, 턴이 끝날 때마다 +1. 지속 턴은 프로토콜 실측(앵콜/도발은 시작 2턴 뒤 종료 = 결정 2번 제약)과 게임 규칙
@@ -543,24 +555,24 @@ def _as_dict(x):
 
 
 def _fill_mon(num, i, pkmn, dyna_turns, stats, item, ability):
-    """num[0, i]의 3~17 칸: 랭크/6, 레벨, 기믹 상태, 능력치/255(+부스트에너지), 몸무게. 반환: 테라 중인가"""
+    """num[0, i]의 NUM_BOOSTS~NUM_WEIGHT 칸: 랭크/6, 레벨, 기믹 상태, 능력치/255(+부스트에너지), 몸무게. 반환: 테라 중인가"""
     boosts = getattr(pkmn, "boosts", {}) or {}
     for k, st in enumerate(("atk", "def", "spa", "spd", "spe")):
-        num[0, i, 3 + k] = boosts.get(st, 0) / 6.0
-    num[0, i, 8] = (getattr(pkmn, "level", 100) or 100) / 100.0
+        num[0, i, NUM_BOOSTS.start + k] = boosts.get(st, 0) / 6.0
+    num[0, i, NUM_LEVEL] = (getattr(pkmn, "level", 100) or 100) / 100.0
     is_tera, is_dyna = getattr(pkmn, "is_terastallized", False), getattr(pkmn, "is_dynamaxed", False)
     species = _norm_id(getattr(pkmn, "species", ""))
     is_mega = species != "yanmega" and species.endswith(("mega", "megax", "megay"))      # 메가자리(yanmega)는 이름만 mega로 끝남
     # 기믹 활성: 다이맥스 남은 턴/3, 테라스탈/메가진화 1
-    num[0, i, 9] = min(1.0, max(0.33, float(dyna_turns or 3) / 3.0)) if is_dyna else (1.0 if is_tera or is_mega else 0.0)
+    num[0, i, NUM_GIMMICK_ACTIVE] = min(1.0, max(0.33, float(dyna_turns or 3) / 3.0)) if is_dyna else (1.0 if is_tera or is_mega else 0.0)
     v = {k: stats.get(k, 0) or 0 for k in ("hp", "atk", "def", "spa", "spd", "spe")}
     # 구애/생명의구슬/조끼/휘석 배율은 여기서 곱하지 않음: matchup이 실제 능력치에 한 번만 곱함 (이중 적용 방지)
     if _norm_id(item or "") == "boosterenergy" and _norm_id(ability or "") in ("protosynthesis", "quarkdrive"):
         hi = max(("atk", "def", "spa", "spd", "spe"), key=v.get)
         v[hi] *= 1.5 if hi == "spe" else 1.3
     for k, st in enumerate(("hp", "atk", "def", "spa", "spd", "spe")):
-        num[0, i, 11 + k] = v[st] / 255.0
-    num[0, i, 17] = min(1.0, (getattr(pkmn, "weight", 0) or 0) / 500.0)
+        num[0, i, NUM_BASE_STATS.start + k] = v[st] / 255.0
+    num[0, i, NUM_WEIGHT] = min(1.0, (getattr(pkmn, "weight", 0) or 0) / 500.0)
     return is_tera
 
 
@@ -665,42 +677,41 @@ class BattleTensorEncoder:
             pkmn = my_team_list[i]
             is_active = (pkmn == active_pkmn)
             
-            my_num[0, i, 0] = 1.0 if is_active else 0.0
-            my_num[0, i, 1] = 1.0 if getattr(pkmn, "fainted", False) else 0.0
-            my_num[0, i, 2] = getattr(pkmn, "current_hp_fraction", 1.0)
+            my_num[0, i, NUM_ACTIVE] = 1.0 if is_active else 0.0
+            my_num[0, i, NUM_FAINTED] = 1.0 if getattr(pkmn, "fainted", False) else 0.0
+            my_num[0, i, NUM_HP] = getattr(pkmn, "current_hp_fraction", 1.0)
 
             # 내 포켓몬은 노력치/성격을 알면(실전, 혹은 FoulPlay 재생) 종족값 대신 실제 능력치를 씀
             _fill_mon(my_num, i, pkmn, getattr(battle, "dynamax_turns_left", None), effective_base_stats(pkmn, getattr(pkmn, "base_stats", None) or {}),
                       getattr(pkmn, "item", ""), getattr(pkmn, "ability", ""))
 
-            # 수치 슬롯 10: 트레이너/포켓몬 기믹 발동 가능 여부
+            # 트레이너/포켓몬 기믹 발동 가능 여부
             can_tera = getattr(battle, "can_tera", False)
             can_dyna = getattr(battle, "can_dynamax", False)
             can_mega = getattr(battle, "can_mega_evolve", False) or getattr(battle, "can_z_move", False)
-            my_num[0, i, 10] = 1.0 if (can_tera or can_dyna or can_mega) else 0.0
+            my_num[0, i, NUM_GIMMICK_AVAILABLE] = 1.0 if (can_tera or can_dyna or can_mega) else 0.0
 
-            # 카테고리 ID: [0]=item, [1]=ability, [2]=type1, [3]=type2, [4]=status, [5:9]=moves, [9]=tera, [10]=species
             my_item, my_abil = getattr(pkmn, "item", None), getattr(pkmn, "ability", None)
-            my_cat[0, i, 0] = self.id_mapper.slot_id("item", my_item, my_item == "unknown_item")
-            my_cat[0, i, 1] = self.id_mapper.slot_id("ability", my_abil, not my_abil)
-            my_cat[0, i, 2] = self.id_mapper.get_id("type", getattr(pkmn, "type_1", None))
-            my_cat[0, i, 3] = self.id_mapper.get_id("type", getattr(pkmn, "type_2", None))
-            my_cat[0, i, 10] = self.id_mapper.get_id("species", getattr(pkmn, "species", None))
-            my_cat[0, i, 4] = self.id_mapper.get_id("status", getattr(pkmn, "status", None))
-            my_cat[0, i, 9] = self.id_mapper.get_id("type", getattr(pkmn, "tera_type", None) or request_tera.get(my_team_keys[i]))
+            my_cat[0, i, CAT_ITEM] = self.id_mapper.slot_id("item", my_item, my_item == "unknown_item")
+            my_cat[0, i, CAT_ABILITY] = self.id_mapper.slot_id("ability", my_abil, not my_abil)
+            my_cat[0, i, CAT_TYPE1] = self.id_mapper.get_id("type", getattr(pkmn, "type_1", None))
+            my_cat[0, i, CAT_TYPE2] = self.id_mapper.get_id("type", getattr(pkmn, "type_2", None))
+            my_cat[0, i, CAT_SPECIES] = self.id_mapper.get_id("species", getattr(pkmn, "species", None))
+            my_cat[0, i, CAT_STATUS] = self.id_mapper.get_id("status", getattr(pkmn, "status", None))
+            my_cat[0, i, CAT_TERA_TYPE] = self.id_mapper.get_id("type", getattr(pkmn, "tera_type", None) or request_tera.get(my_team_keys[i]))
 
             moves_dict = getattr(pkmn, "moves", {}) or {}
             for m_idx, move in enumerate(moves_dict.values()):
                 if m_idx < 4:
                     move_id = getattr(move, "id", None)
-                    my_cat[0, i, 5 + m_idx] = self.id_mapper.get_id("move", move_id)
-                    my_m_num[0, i, m_idx, :7] = extract_move_features(move, battle)
-                    my_m_num[0, i, m_idx, 7] = move_effectiveness(battle, move, opp_active_mon, opp_active_ability)
-                    my_m_num[0, i, m_idx, 8:8 + MOVE_EFFECT_DIM] = move_effect_features(move_id)
+                    my_cat[0, i, CAT_MOVES.start + m_idx] = self.id_mapper.get_id("move", move_id)
+                    my_m_num[0, i, m_idx, MOVE_BASE] = extract_move_features(move, battle)
+                    my_m_num[0, i, m_idx, MOVE_EFFECTIVENESS] = move_effectiveness(battle, move, opp_active_mon, opp_active_ability)
+                    my_m_num[0, i, m_idx, MOVE_EFFECTS] = move_effect_features(move_id)
                     # 마지막 칸(선공권)은 0으로 둠: matchup의 fm_my/fm_opp가 랭크/마비/도구까지 넣어 계산함
             for m_idx in range(min(4, len(moves_dict)), 4):  # 아직 안 드러난 기술 자리
-                my_cat[0, i, 5 + m_idx] = self.id_mapper.slot_id("move", None, True)
-            my_num[0, i, BASE_NUM + SLOT_DIM:] = mon_ext("me", pkmn, is_active, battle, ev)
+                my_cat[0, i, CAT_MOVES.start + m_idx] = self.id_mapper.slot_id("move", None, True)
+            my_num[0, i, NUM_MON_EXT] = mon_ext("me", pkmn, is_active, battle, ev)
 
 
         # --- B. 상대 팀 6마리 및 공개된 기술 인코딩 ---
@@ -718,11 +729,11 @@ class BattleTensorEncoder:
             pkmn = opp_team_list[i]
             is_active = (pkmn == opp_active)
             
-            opp_num[0, i, 0] = 1.0 if is_active else 0.0
-            opp_num[0, i, 1] = 1.0 if getattr(pkmn, "fainted", False) else 0.0
-            opp_num[0, i, 2] = 1.0 if i >= n_seen else getattr(pkmn, "current_hp_fraction", 1.0)   # 팀 프리뷰로만 아는 포켓몬은 만피 (교사와 같음; 예전엔 0.0이라 매치업이 항상 KO로 계산)
+            opp_num[0, i, NUM_ACTIVE] = 1.0 if is_active else 0.0
+            opp_num[0, i, NUM_FAINTED] = 1.0 if getattr(pkmn, "fainted", False) else 0.0
+            opp_num[0, i, NUM_HP] = 1.0 if i >= n_seen else getattr(pkmn, "current_hp_fraction", 1.0)   # 팀 프리뷰로만 아는 포켓몬은 만피 (교사와 같음; 예전엔 0.0이라 매치업이 항상 KO로 계산)
             
-            opp_num[0, i, 10] = 0.0  # 상대 기믹 가능 여부는 모를 수 있으므로 기본값 0.0
+            opp_num[0, i, NUM_GIMMICK_AVAILABLE] = 0.0  # 상대 기믹 가능 여부는 모를 수 있으므로 기본값 0.0
 
             opp_num[0, i, BASE_NUM - 1] = 0.0 if i < n_seen else 1.0  # 아직 팀프리뷰로만 보임
 
@@ -736,30 +747,30 @@ class BattleTensorEncoder:
                 if not ability_name:
                     ability_name = ev.rev.known_ability("opp", _sp(pkmn)) or ability_name
 
-            opp_cat[0, i, 0] = self.id_mapper.slot_id("item", item_name, item_name == "unknown_item")
-            opp_cat[0, i, 1] = self.id_mapper.slot_id("ability", ability_name, not ability_name)
-            opp_cat[0, i, 2] = self.id_mapper.get_id("type", getattr(pkmn, "type_1", None))
-            opp_cat[0, i, 3] = self.id_mapper.get_id("type", getattr(pkmn, "type_2", None))
-            opp_cat[0, i, 10] = self.id_mapper.get_id("species", getattr(pkmn, "species", None))
-            opp_cat[0, i, 4] = self.id_mapper.get_id("status", getattr(pkmn, "status", None))
+            opp_cat[0, i, CAT_ITEM] = self.id_mapper.slot_id("item", item_name, item_name == "unknown_item")
+            opp_cat[0, i, CAT_ABILITY] = self.id_mapper.slot_id("ability", ability_name, not ability_name)
+            opp_cat[0, i, CAT_TYPE1] = self.id_mapper.get_id("type", getattr(pkmn, "type_1", None))
+            opp_cat[0, i, CAT_TYPE2] = self.id_mapper.get_id("type", getattr(pkmn, "type_2", None))
+            opp_cat[0, i, CAT_SPECIES] = self.id_mapper.get_id("species", getattr(pkmn, "species", None))
+            opp_cat[0, i, CAT_STATUS] = self.id_mapper.get_id("status", getattr(pkmn, "status", None))
 
             for m_idx, move in enumerate(moves_dict.values()):
                 if m_idx < 4:
                     move_id = getattr(move, "id", None)
-                    opp_cat[0, i, 5 + m_idx] = self.id_mapper.get_id("move", move_id)
-                    opp_m_num[0, i, m_idx, :7] = extract_move_features(move, battle)
-                    opp_m_num[0, i, m_idx, 7] = move_effectiveness(battle, move, active_pkmn, my_active_ability)
-                    opp_m_num[0, i, m_idx, 8:8 + MOVE_EFFECT_DIM] = move_effect_features(move_id)
+                    opp_cat[0, i, CAT_MOVES.start + m_idx] = self.id_mapper.get_id("move", move_id)
+                    opp_m_num[0, i, m_idx, MOVE_BASE] = extract_move_features(move, battle)
+                    opp_m_num[0, i, m_idx, MOVE_EFFECTIVENESS] = move_effectiveness(battle, move, active_pkmn, my_active_ability)
+                    opp_m_num[0, i, m_idx, MOVE_EFFECTS] = move_effect_features(move_id)
             for m_idx in range(min(4, len(moves_dict)), 4):  # 아직 안 드러난 기술 자리
-                opp_cat[0, i, 5 + m_idx] = self.id_mapper.slot_id("move", None, True)
+                opp_cat[0, i, CAT_MOVES.start + m_idx] = self.id_mapper.slot_id("move", None, True)
 
             is_tera = _fill_mon(opp_num, i, pkmn, getattr(battle, "opponent_dynamax_turns_left", None), getattr(pkmn, "base_stats", None) or {}, item_name, ability_name)
             # 테라 타입: 이미 테라스탈했으면 type_1이 곧 테라 타입, 아니면 미공개
             tera_name = getattr(pkmn, "type_1", None) if is_tera else None
-            opp_cat[0, i, 9] = self.id_mapper.get_id("type", tera_name)
+            opp_cat[0, i, CAT_TERA_TYPE] = self.id_mapper.get_id("type", tera_name)
 
-            opp_num[0, i, BASE_NUM:BASE_NUM + SLOT_DIM] = ev.slot_vec(_sp(pkmn)) if ev else 0.0
-            opp_num[0, i, BASE_NUM + SLOT_DIM:] = mon_ext("opp", pkmn, is_active, battle, ev)
+            opp_num[0, i, NUM_SLOT_EVIDENCE] = ev.slot_vec(_sp(pkmn)) if ev else 0.0
+            opp_num[0, i, NUM_MON_EXT] = mon_ext("opp", pkmn, is_active, battle, ev)
 
         # --- C. 필드, 날씨, 룸 & 내/상대 사이드 조건(벽, 장판, 순풍) 48D 정밀 인코딩 ---
         if ev:  # 직전 턴 사건 10칸 (인덱스 48~57)

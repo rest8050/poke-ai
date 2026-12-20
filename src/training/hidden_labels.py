@@ -11,7 +11,7 @@ import torch.nn.functional as F
 
 from src.core.matchup import speed_bucket_ratio
 from src.core.model import STAT_SCALE
-from src.core.tensor_encoder import load_vocab, unk_id
+from src.core.tensor_encoder import CAT_MOVES, CAT_SPECIES, load_vocab, unk_id
 
 
 _FORM_REL = {}
@@ -36,7 +36,7 @@ def _form_rel(device, path="data/vocab.json"):
 def align_last(cat, last):
     """결정마다 상대 슬롯 i와 같은 포켓몬이 마지막 턴 관측의 어느 슬롯에 있는지 찾아 그 행을 가져옴 -> (정렬된 last [N,6,C], 찾았는가 [N,6]).
     같은 종을 먼저, 없으면 폼 접두사로 (한 팀에 같은 종은 하나라 겹치지 않음)"""
-    sid, lid = cat[..., 10], last[..., 10]
+    sid, lid = cat[..., CAT_SPECIES], last[..., CAT_SPECIES]
     rel = _form_rel(cat.device)
     V = rel.size(0)
     present = (sid > 0)[..., None] & (lid > 0)[:, None, :]                        # [N,6(지금 i),6(마지막 j)]
@@ -84,7 +84,7 @@ def hidden_loss(logits: dict, b: dict):
     last, same = align_last(cat, last)                                             # 슬롯 i의 포켓몬이 마지막 턴에 있던 행 (같은 종/폼)
     total, stats = logits["move"].new_zeros(()), {}
     # 기술: 앞으로 드러날 기술들에 대한 CE (이미 드러난 기술은 후보에서 제외)
-    cur, fut = cat[..., 5:9], last[..., 5:9]
+    cur, fut = cat[..., CAT_MOVES], last[..., CAT_MOVES]
     lg = logits["move"].float()
     V = lg.size(-1)
     known = torch.zeros_like(lg, dtype=torch.bool)

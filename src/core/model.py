@@ -7,7 +7,9 @@ import json
 import numpy as np
 
 from src.core.matchup import SPE_BUCKETS, Matchup
-from src.core.tensor_encoder import EFFECT_DIM, EFFECT_START, FIELD_DIM, MOVE_EFFECT_DIM, MOVE_NUM_DIM, NUM_DIM, extract_move_features, load_vocab, move_effect_features, unk_id, _move_obj
+from src.core.tensor_encoder import (CAT_ABILITY, CAT_ITEM, CAT_MOVES, CAT_SPECIES, CAT_STATUS, CAT_TERA_TYPE, CAT_TYPE1, CAT_TYPE2,
+                                     EFFECT_DIM, EFFECT_START, FIELD_DIM, MOVE_BASE, MOVE_EFFECTS, MOVE_NUM_DIM, NUM_ACTIVE, NUM_BASE_HP,
+                                     NUM_BATTLE_DIM, NUM_DIM, NUM_PREVIEW_ONLY, NUM_SPECIES_COLUMNS, extract_move_features, load_vocab, move_effect_features, unk_id, _move_obj)
 
 
 def load_vocab_sizes(vocab_path: str = "data/vocab.json") -> dict[str, int]:
@@ -68,21 +70,21 @@ class PokemonEmbeddingLayer(nn.Module):
         return getattr(self, f"{kind}_embed")(ids) + getattr(self, f"{kind}_proj")(getattr(self, f"{kind}_feat")[ids])
 
 
-# ===== belief: 상대 세트 추정(belief) 모듈: 상대 포켓몬의 숨겨진 기술/도구/특성을 예측. 종 ID는 여기에서만 쓰임(트렁크에는 안 들어감). =====
-def build_move_table(vocab_path="data/vocab.json"):
+# ===== belief: 상대 세트 추정 모듈: 상대 포켓몬의 숨겨진 기술/도구/특성을 예측. 종 ID는 여기에서만 쓰임. =====
+def build_move_feature_table(vocab_path="data/vocab.json"):
     """기술 ID -> 수치 특징 행 [V, MOVE_NUM_DIM] (인코더가 공개된 기술에 넣는 것과 같은 값: 위력/명중/PP/우선도/분류/부가효과/타입 + 효과 벡터).
     ponytail: 엔진 데이터(poke_env)에서 한 번 계산(0.1초)해서 버퍼로 둠. 상대 의존 값(상성 배율, 선공 우열)은 0"""
-    v = load_vocab(vocab_path)["move"]
-    tab = torch.zeros(v["<unk>"] + 2, MOVE_NUM_DIM)
-    for name, i in v.items():
-        if name.startswith("<"):
+    move_ids = load_vocab(vocab_path)["move"]                      # {기술 이름: id}
+    move_features = torch.zeros(move_ids["<unk>"] + 2, MOVE_NUM_DIM)
+    for name, move_id in move_ids.items():
+        if name.startswith("<"):                                    # <unk> 같은 특수 항목을 건너뜀
             continue
-        m = _move_obj(name)
-        if m is None:
+        move = _move_obj(name)
+        if move is None:                                            # 엔진 데이터에 없는 기술은 0으로 둠
             continue
-        tab[i, :7] = torch.tensor(extract_move_features(m, None))
-        tab[i, 8:8 + MOVE_EFFECT_DIM] = torch.tensor(move_effect_features(name))
-    return tab
+        move_features[move_id, MOVE_BASE] = torch.tensor(extract_move_features(move, None))
+        move_features[move_id, MOVE_EFFECTS] = torch.tensor(move_effect_features(name))
+    return move_features
 
 
 STAT_SCALE = 0.1      # stat 출력 1 = 능력치 약 10% 차이 (성격 +-10%, 노력치 0~252 약 -10~-25%)
@@ -110,7 +112,7 @@ class SetBelief(nn.Module):
         self.ability_emb = nn.Embedding(vocab["ability"]["<unk>"] + 2, ability_dim)
         self.move_emb = nn.Embedding(vocab["move"]["<unk>"] + 2, move_dim)
         self.num_dim = NUM_DIM                                       # 입력 수치 폭 (사전학습 체크포인트 이름 belief_<폭>.pt)
-        context_dim = 11 + NUM_DIM - 18                              # 배틀 상황 수치: opp_num의 0~10열 + 18열~끝 (11~17 종족값은 stat_proj로)
+        context_dim = NUM_BATTLE_DIM                                 # 배틀 상황 수치 (종에서 정해지는 열은 stat_proj로)
         # forward의 torch.cat 순서와 같음: 종, 종족값, 타입 3개(1·2·테라), 도구, 특성, 공개 기술 합, 공개 기술 수, 배틀 상황
         in_dim = species_dim + stat_dim + 3 * type_dim + item_dim + ability_dim + move_dim + 1 + context_dim
         self.net = nn.Sequential(nn.Linear(in_dim, hidden), nn.LayerNorm(hidden), nn.GELU(), nn.Linear(hidden, hidden), nn.GELU())
@@ -131,10 +133,10 @@ class SetBelief(nn.Module):
         revealed = (move_ids >= 1) & (move_ids < self.unk_move)  # 공개된 기술 (0 빈칸, unk/숨김 제외)
         revealed_moves = (self.move_emb(move_ids.clamp(0, self.move_emb.num_embeddings - 1)) * revealed[..., None]).sum(2)
         types = torch.cat([self.type_emb(ids[..., column].clamp(0, self.type_emb.num_embeddings - 1)) for column in (2, 3, 9)], -1)
-        features = torch.cat([self.species_emb(species_ids), self.stat_proj(opp_num[..., 11:18]), types,
+        features = torch.cat([self.species_emb(species_ids), self.stat_proj(opp_num[..., NUM_SPECIES_COLUMNS]), types,
                               self.item_emb(ids[..., 0].clamp(0, self.item_emb.num_embeddings - 1)),
                               self.ability_emb(ids[..., 1].clamp(0, self.ability_emb.num_embeddings - 1)),
-                              revealed_moves, revealed.sum(-1, keepdim=True).float() / 4.0, opp_num[..., :11], opp_num[..., 18:self.num_dim]], -1)
+                              revealed_moves, revealed.sum(-1, keepdim=True).float() / 4.0, opp_num[..., :NUM_SPECIES_COLUMNS.start], opp_num[..., NUM_SPECIES_COLUMNS.stop:self.num_dim]], -1)
         hidden_state = self.net(features)
         return {"move": self.move(hidden_state), "item": self.item(hidden_state), "ability": self.ability(hidden_state),
                 "stat": self.stat(hidden_state), "spe": self.spe(hidden_state)}
@@ -228,12 +230,12 @@ class EntityPokemonNet(nn.Module):
             self.bag_proj = nn.Linear(move_dim, d_model)
         self.matchup = Matchup(vocab_path)
         self.belief = SetBelief(vocab_path, species_dim, belief_hidden, belief_species_dropout)
-        self.register_buffer("move_table", build_move_table(vocab_path), persistent=False)
+        self.register_buffer("move_feature_table", build_move_feature_table(vocab_path), persistent=False)
         self.unk_move = nn.Parameter(torch.zeros(d))                        # 미공개 기술 칸 표시
         self.hid_proj = nn.Linear(1 + MOVE_NUM_DIM + move_dim, d)           # 후보 기술 혼합(확률 합, 수치, 임베딩) -> 상대 포켓몬 토큰
         # 포켓몬 토큰 입력 (_encode_turn의 parts 순서): 종족값 투영 + 도구 + 특성 + 타입 3개(1·2·테라) + 상태 + 배틀 수치(종족값 7열 제외)
         mon_base_dim = (E.species_proj[0].out_features + E.item_embed.embedding_dim + E.ability_embed.embedding_dim
-                        + 3 * E.type_embed.embedding_dim + E.status_embed.embedding_dim + NUM_DIM - 7)
+                        + 3 * E.type_embed.embedding_dim + E.status_embed.embedding_dim + NUM_BATTLE_DIM)
         self.mon_proj = nn.Sequential(nn.Linear(mon_base_dim + MON_X + 1 + 1, d), nn.LayerNorm(d))      # + 매치업 추가 수치 + 공개된 기술 수 + 교체 가능 플래그
         # 기술 토큰 입력 (mv_in 순서): 기술 인코더 출력 + 원래 임베딩 + 기술 수치 + 매치업 추가 수치 + 사용 가능 플래그
         self.move_proj = nn.Sequential(nn.Linear(move_dim + move_dim + MOVE_NUM_DIM + MV_EXTRA + 1, d), nn.LayerNorm(d))
@@ -299,18 +301,18 @@ class EntityPokemonNet(nn.Module):
             lg = logits["move"].detach().float()
             V = lg.size(-1)
             unk = self.belief.move.out_features - 2
-            cur = opp_cat[..., 5:9].long()
+            cur = opp_cat[..., CAT_MOVES].long()
             known = torch.zeros_like(lg, dtype=torch.bool)
             known.scatter_(2, torch.where((cur >= 1) & (cur < unk), cur, torch.zeros_like(cur)).clamp(0, V - 1), True)
             bad = torch.zeros(V, dtype=torch.bool, device=lg.device)
             bad[0], bad[unk:] = True, True
-            can = self.matchup.sp_mv[opp_cat[..., 10].clamp(0, self.matchup.sp_mv.size(0) - 1)]          # 종이 배울 수 있는 기술만 후보 (표가 빈 종은 제한 없음)
+            can = self.matchup.sp_mv[opp_cat[..., CAT_SPECIES].clamp(0, self.matchup.sp_mv.size(0) - 1)]          # 종이 배울 수 있는 기술만 후보 (표가 빈 종은 제한 없음)
             prob = torch.softmax(lg.masked_fill(known | bad | (~can & can.any(-1, keepdim=True)), -1e4), -1)
-            present = opp_num[..., 11] > 0
+            present = opp_num[..., NUM_BASE_HP] > 0
             n_unrev = ((opp_mv.abs().sum(-1) == 0) & present[..., None]).sum(-1, keepdim=True).float()      # [B,6,1]
             topv, idx = prob.topk(K_GUESS, -1)
             w = (topv * n_unrev).clamp(max=1.0)                                      # 미공개 칸이 n개면 각 기술이 세트에 있을 확률 ~ n x 확률
-            pseudo = self.move_table[idx] * (w > 0)[..., None]
+            pseudo = self.move_feature_table[idx] * (w > 0)[..., None]
         return {"idx": idx, "w": w, "pseudo": pseudo}
 
     @staticmethod
@@ -359,7 +361,7 @@ class EntityPokemonNet(nn.Module):
             w = guess["w"][:, None]                                                # [B,1,6(상대 o),K]
             dmg, ko = Dp[..., 1].view(B, 6, 6, K), Dp[..., 2].view(B, 6, 6, K)     # 후보별 데미지 비율/확정 KO [B,6(내 i),6(상대 o),K]
             H = torch.stack([1 - (1 - w * ko).prod(-1), (dmg * (w >= PLAUSIBLE)).amax(-1)], -1)   # [B,6,6,2] P_KO, 그럴듯한 최대 데미지
-        act_m, act_o = my_num[:, :, 0].argmax(1), opp_num[:, :, 0].argmax(1)
+        act_m, act_o = my_num[:, :, NUM_ACTIVE].argmax(1), opp_num[:, :, NUM_ACTIVE].argmax(1)
         DS, OS = D.view(B, 6, 6, 4, 4), O.view(B, 6, 6, 4, 4)
         def_opp_act = DS[ar, :, act_o]                                             # [B,6(i),4,4] 상대 활성의 공개 기술이 내 포켓몬 i에게
         off_vs_opp_act = OS[ar, act_o]                                             # [B,6(i),4,4] 내 포켓몬 i의 기술이 상대 활성에게
@@ -381,7 +383,7 @@ class EntityPokemonNet(nn.Module):
         if field_vec.size(-1) != self.field_proj[0].in_features:
             raise ValueError(f"field_vec 폭 {field_vec.size(-1)} != 모델 {self.field_proj[0].in_features}: 데이터를 현재 인코더로 다시 빌드")
         B, dev, d = my_team_cat.size(0), my_team_cat.device, self.d
-        cat = torch.cat([my_team_cat[..., :10], opp_team_cat[..., :10]], 1).reshape(B * 12, 10)
+        cat = torch.cat([my_team_cat[..., :CAT_SPECIES], opp_team_cat[..., :CAT_SPECIES]], 1).reshape(B * 12, CAT_SPECIES)
         num = torch.cat([my_team_num, opp_team_num], 1).reshape(B * 12, -1)
         mvn = torch.cat([my_move_num, opp_move_num], 1).reshape(B * 12, 4, -1)
         E = self.embeddings
@@ -389,15 +391,15 @@ class EntityPokemonNet(nn.Module):
         # 숨은 특성의 후보: 종이 가질 수 있는 특성만, 이미 등장한 포켓몬(수치 18번 '프리뷰로만 보임'이 0)은 등장 알림 특성 제외 (알림이 떴다면 공개됐을 것)
         # ponytail: 화학변화가스가 깔린 동안 등장해 알림이 막힌 경우는 구분하지 않음. 문제가 되면 추적기에서 따로 표시
         M_ = self.matchup
-        ab_allow = M_.sp_ab[opp_team_cat[..., 10].clamp(0, M_.sp_ab.size(0) - 1)] & ~(M_.ab_announce & (opp_team_num[..., 18:19] < 0.5))
-        q_opp, q_item = self._prob(opp_team_cat[..., 1], belief_logits["ability"], ab_allow), self._prob(opp_team_cat[..., 0], belief_logits["item"])
+        ab_allow = M_.sp_ab[opp_team_cat[..., CAT_SPECIES].clamp(0, M_.sp_ab.size(0) - 1)] & ~(M_.ab_announce & (opp_team_num[..., NUM_PREVIEW_ONLY, None] < 0.5))
+        q_opp, q_item = self._prob(opp_team_cat[..., CAT_ABILITY], belief_logits["ability"], ab_allow), self._prob(opp_team_cat[..., CAT_ITEM], belief_logits["item"])
         p_scarf = q_item[..., self.matchup.scarf]
         p_order = q_item[..., self.matchup.order_items]      # [B,6,4] 상대의 선제공격손톱/후공열매/뒤처지는꼬리/만복향로 확률
         p_spe = torch.softmax(belief_logits["spe"].detach().float(), -1) if self.belief.spe_on > 0 else None      # [B,6,5] 상대 스피드 세트 구간 확률
         p_item = q_item[..., self.matchup.prob_items]      # [B,6,7] 상대의 구애머리띠/안경/생명의구슬/돌격조끼/진화의휘석/기합의띠/두꺼운부츠 확률 -> 데미지 계산의 기대 배율 (숨은 도구에만 쓰임)
-        parts = [E.species_proj(num[:, 11:18]), self._expected_emb("item", cat[:, 0], q_item, B), self._expected_emb("ability", cat[:, 1], q_opp, B),
-                 E.type_embed(cat[:, 2]), E.type_embed(cat[:, 3]), E.status_embed(cat[:, 4]), E.type_embed(cat[:, 9]), num[:, :11], num[:, 18:]]
-        raw = E._emb("move", cat[:, 5:9])
+        parts = [E.species_proj(num[:, NUM_SPECIES_COLUMNS]), self._expected_emb("item", cat[:, CAT_ITEM], q_item, B), self._expected_emb("ability", cat[:, CAT_ABILITY], q_opp, B),
+                 E.type_embed(cat[:, CAT_TYPE1]), E.type_embed(cat[:, CAT_TYPE2]), E.status_embed(cat[:, CAT_STATUS]), E.type_embed(cat[:, CAT_TERA_TYPE]), num[:, :NUM_SPECIES_COLUMNS.start], num[:, NUM_SPECIES_COLUMNS.stop:]]
+        raw = E._emb("move", cat[:, CAT_MOVES])
         revealed = (mvn.abs().sum(-1) > 0)
         n_rev = revealed.float().sum(-1, keepdim=True) / 4.0
         stat = belief_logits["stat"].detach().float()
@@ -405,7 +407,7 @@ class EntityPokemonNet(nn.Module):
         guess = self._top_guess(belief_logits, opp_team_cat, opp_move_num, opp_team_num)
         D, O, H, mon_extra, mv_extra, cand, ar, act_m, exit_heal = self._matchup_feats(my_team_cat, my_team_num, my_move_num, opp_team_cat, opp_team_num,
                                                                              opp_move_num, guess, mult, stat, field_vec, q_opp, p_scarf, p_item, p_spe, p_order)
-        opp_act = opp_team_num[:, :, 0].argmax(1)
+        opp_act = opp_team_num[:, :, NUM_ACTIVE].argmax(1)
         # ---- 합법성: 토큰 플래그 + 요약 ----
         leg = torch.ones(B, 22, device=dev) if legal is None else legal.float()
         is_act = torch.zeros(B, 6, dtype=torch.bool, device=dev)
@@ -421,7 +423,7 @@ class EntityPokemonNet(nn.Module):
         mv_in = torch.cat([E.move_encoder(raw, mvn), raw, mvn, mv_extra.reshape(B * 12, 4, MV_EXTRA), mv_flag.reshape(B * 12, 4, 1)], -1)
         side = torch.arange(12, device=dev) // 6
         slot = torch.arange(12, device=dev) % 6
-        active = (num[:, 0] > 0.5).long().view(B, 12)
+        active = (num[:, NUM_ACTIVE] > 0.5).long().view(B, 12)
         base = self.side_emb(side)[None] + self.slot_emb(slot)[None] * self.pos_gate[None, :, None] + self.act_emb(active)
         g = torch.cat([guess["w"].sum(-1, keepdim=True), (guess["w"][..., None] * guess["pseudo"]).sum(2),
                        (guess["w"][..., None] * E._emb("move", guess["idx"]).detach()).sum(2)], -1)
@@ -435,7 +437,7 @@ class EntityPokemonNet(nn.Module):
         fld = self.field_proj(field_vec).view(B, 3, d) + self.fld_emb.weight[None] + self.role_emb.weight[2]
         cls = self.cls.expand(B, 1, d) + self.role_emb.weight[3]
         x = torch.cat([mon, mv.reshape(B, 48, d), fld, cls], 1)
-        mon_pad = (num[:, 11] == 0).view(B, 12)
+        mon_pad = (num[:, NUM_BASE_HP] == 0).view(B, 12)
         unrevealed = ~revealed.view(B, 12, 4) & ~mon_pad[:, :, None]
         x = torch.cat([x[:, MON_TOKENS], x[:, MOVE_TOKENS] + unrevealed.reshape(B, 48, 1) * self.unk_move, x[:, MOVE_TOKENS.stop:]], 1)
         pad = torch.cat([mon_pad, mon_pad[:, :, None].expand(B, 12, 4).reshape(B, 48), mon_pad.new_zeros(B, 4)], 1)
