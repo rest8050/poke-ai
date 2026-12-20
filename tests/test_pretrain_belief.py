@@ -5,10 +5,10 @@ import torch
 
 from poke_env.data import GenData
 from src.core.model import SetBelief
-from src.core.tensor_encoder import VocabManager
+from src.core.tensor_encoder import IdMapper
 from src.training.pretrain_belief import belief_loss, make_batch, parse_team, to_arrays
 
-vm = VocabManager()
+vm = IdMapper()
 dex = GenData.from_gen(9).pokedex
 export = """Smogon Nick (Garchomp) (M) @ Rocky Helmet
 Ability: Rough Skin

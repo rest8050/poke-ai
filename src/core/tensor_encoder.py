@@ -72,7 +72,7 @@ def _read_vocab(path: str) -> dict:
         return json.load(f)
 
 
-class VocabManager:
+class IdMapper:
     """
     vocab.json 기반 문자열 -> 고유 ID 변환
     - 0: 빈 슬롯 (Strict Padding)
@@ -623,7 +623,7 @@ class BattleTensorEncoder:
     """poke-env의 Battle 객체를 모델 입력 규격 텐서로 변환하는 엔코더"""
     
     def __init__(self, vocab_path: str = "data/vocab.json", device: str = "cpu"):
-        self.vocab_mgr = VocabManager(vocab_path)
+        self.id_mapper = IdMapper(vocab_path)
         self.device = device
 
     def encode_battle(self, battle: Any) -> Tuple[torch.Tensor, ...]:
@@ -677,25 +677,25 @@ class BattleTensorEncoder:
 
             # 카테고리 ID: [0]=item, [1]=ability, [2]=type1, [3]=type2, [4]=status, [5:9]=moves, [9]=tera, [10]=species
             my_item, my_abil = getattr(pkmn, "item", None), getattr(pkmn, "ability", None)
-            my_cat[0, i, 0] = self.vocab_mgr.slot_id("item", my_item, my_item == "unknown_item")
-            my_cat[0, i, 1] = self.vocab_mgr.slot_id("ability", my_abil, not my_abil)
-            my_cat[0, i, 2] = self.vocab_mgr.get_id("type", getattr(pkmn, "type_1", None))
-            my_cat[0, i, 3] = self.vocab_mgr.get_id("type", getattr(pkmn, "type_2", None))
-            my_cat[0, i, 10] = self.vocab_mgr.get_id("species", getattr(pkmn, "species", None))
-            my_cat[0, i, 4] = self.vocab_mgr.get_id("status", getattr(pkmn, "status", None))
-            my_cat[0, i, 9] = self.vocab_mgr.get_id("type", getattr(pkmn, "tera_type", None) or request_tera.get(my_team_keys[i]))
+            my_cat[0, i, 0] = self.id_mapper.slot_id("item", my_item, my_item == "unknown_item")
+            my_cat[0, i, 1] = self.id_mapper.slot_id("ability", my_abil, not my_abil)
+            my_cat[0, i, 2] = self.id_mapper.get_id("type", getattr(pkmn, "type_1", None))
+            my_cat[0, i, 3] = self.id_mapper.get_id("type", getattr(pkmn, "type_2", None))
+            my_cat[0, i, 10] = self.id_mapper.get_id("species", getattr(pkmn, "species", None))
+            my_cat[0, i, 4] = self.id_mapper.get_id("status", getattr(pkmn, "status", None))
+            my_cat[0, i, 9] = self.id_mapper.get_id("type", getattr(pkmn, "tera_type", None) or request_tera.get(my_team_keys[i]))
 
             moves_dict = getattr(pkmn, "moves", {}) or {}
             for m_idx, move in enumerate(moves_dict.values()):
                 if m_idx < 4:
                     move_id = getattr(move, "id", None)
-                    my_cat[0, i, 5 + m_idx] = self.vocab_mgr.get_id("move", move_id)
+                    my_cat[0, i, 5 + m_idx] = self.id_mapper.get_id("move", move_id)
                     my_m_num[0, i, m_idx, :7] = extract_move_features(move, battle)
                     my_m_num[0, i, m_idx, 7] = move_effectiveness(battle, move, opp_active_mon, opp_active_ability)
                     my_m_num[0, i, m_idx, 8:8 + MOVE_EFFECT_DIM] = move_effect_features(move_id)
                     # 마지막 칸(선공권)은 0으로 둠: matchup의 fm_my/fm_opp가 랭크/마비/도구까지 넣어 계산함
             for m_idx in range(min(4, len(moves_dict)), 4):  # 아직 안 드러난 기술 자리
-                my_cat[0, i, 5 + m_idx] = self.vocab_mgr.slot_id("move", None, True)
+                my_cat[0, i, 5 + m_idx] = self.id_mapper.slot_id("move", None, True)
             my_num[0, i, BASE_NUM + SLOT_DIM:] = mon_ext("me", pkmn, is_active, battle, ev)
 
 
@@ -732,27 +732,27 @@ class BattleTensorEncoder:
                 if not ability_name:
                     ability_name = ev.rev.known_ability("opp", _sp(pkmn)) or ability_name
 
-            opp_cat[0, i, 0] = self.vocab_mgr.slot_id("item", item_name, item_name == "unknown_item")
-            opp_cat[0, i, 1] = self.vocab_mgr.slot_id("ability", ability_name, not ability_name)
-            opp_cat[0, i, 2] = self.vocab_mgr.get_id("type", getattr(pkmn, "type_1", None))
-            opp_cat[0, i, 3] = self.vocab_mgr.get_id("type", getattr(pkmn, "type_2", None))
-            opp_cat[0, i, 10] = self.vocab_mgr.get_id("species", getattr(pkmn, "species", None))
-            opp_cat[0, i, 4] = self.vocab_mgr.get_id("status", getattr(pkmn, "status", None))
+            opp_cat[0, i, 0] = self.id_mapper.slot_id("item", item_name, item_name == "unknown_item")
+            opp_cat[0, i, 1] = self.id_mapper.slot_id("ability", ability_name, not ability_name)
+            opp_cat[0, i, 2] = self.id_mapper.get_id("type", getattr(pkmn, "type_1", None))
+            opp_cat[0, i, 3] = self.id_mapper.get_id("type", getattr(pkmn, "type_2", None))
+            opp_cat[0, i, 10] = self.id_mapper.get_id("species", getattr(pkmn, "species", None))
+            opp_cat[0, i, 4] = self.id_mapper.get_id("status", getattr(pkmn, "status", None))
 
             for m_idx, move in enumerate(moves_dict.values()):
                 if m_idx < 4:
                     move_id = getattr(move, "id", None)
-                    opp_cat[0, i, 5 + m_idx] = self.vocab_mgr.get_id("move", move_id)
+                    opp_cat[0, i, 5 + m_idx] = self.id_mapper.get_id("move", move_id)
                     opp_m_num[0, i, m_idx, :7] = extract_move_features(move, battle)
                     opp_m_num[0, i, m_idx, 7] = move_effectiveness(battle, move, active_pkmn, my_active_ability)
                     opp_m_num[0, i, m_idx, 8:8 + MOVE_EFFECT_DIM] = move_effect_features(move_id)
             for m_idx in range(min(4, len(moves_dict)), 4):  # 아직 안 드러난 기술 자리
-                opp_cat[0, i, 5 + m_idx] = self.vocab_mgr.slot_id("move", None, True)
+                opp_cat[0, i, 5 + m_idx] = self.id_mapper.slot_id("move", None, True)
 
             is_tera = _fill_mon(opp_num, i, pkmn, getattr(battle, "opponent_dynamax_turns_left", None), getattr(pkmn, "base_stats", None) or {}, item_name, ability_name)
             # 테라 타입: 이미 테라스탈했으면 type_1이 곧 테라 타입, 아니면 미공개
             tera_name = getattr(pkmn, "type_1", None) if is_tera else None
-            opp_cat[0, i, 9] = self.vocab_mgr.get_id("type", tera_name)
+            opp_cat[0, i, 9] = self.id_mapper.get_id("type", tera_name)
 
             opp_num[0, i, BASE_NUM:BASE_NUM + SLOT_DIM] = ev.slot_vec(_sp(pkmn)) if ev else 0.0
             opp_num[0, i, BASE_NUM + SLOT_DIM:] = mon_ext("opp", pkmn, is_active, battle, ev)

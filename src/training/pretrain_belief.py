@@ -20,7 +20,7 @@ from poke_env.data import GenData
 
 from src.core.model import STAT_SCALE, SetBelief
 from src.core.events import to_id
-from src.core.tensor_encoder import NUM_DIM, VocabManager
+from src.core.tensor_encoder import NUM_DIM, IdMapper
 
 TRAIN_POOLS = [("metamon", "data/team_pool_metamon.json", 0.5), ("randomset", "data/team_pool_randomset_train3.json", 0.2),
                ("rare", "data/team_pool_rare_train.json", 0.1), ("uber", "data/team_pool_randomset_uber_train.json", 0.1),
@@ -205,7 +205,7 @@ def evaluate(model, A, hid, unk_move, gen, n_batches=20, batch=4096, calib=False
 
 def main():
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    vm = VocabManager()
+    vm = IdMapper()
     dex = GenData.from_gen(9).pokedex
     unk_move = vm.unk_id("move")
     t0 = time.time()
