@@ -10,7 +10,7 @@ from src.core.matchup import SPE_BUCKETS, Matchup
 from src.core.tensor_encoder import EFFECT_DIM, EFFECT_START, FIELD_DIM, MOVE_EFFECT_DIM, MOVE_NUM_DIM, NUM_DIM, extract_move_features, load_vocab, move_effect_features, unk_id, _move_obj
 
 
-def load_vocab_sizes(vocab_path: str = "data/vocab.json"):
+def load_vocab_sizes(vocab_path: str = "data/vocab.json") -> dict[str, int]:
     v = load_vocab(vocab_path)
     return {"num_moves": len(v["move"]) + 50, "num_items": len(v["item"]) + 50, "num_abilities": len(v["ability"]) + 50,
             "num_types": len(v["type"]) + 10, "num_statuses": len(v["status"]) + 8}
@@ -36,14 +36,19 @@ class PokemonEmbeddingLayer(nn.Module):
                  species_dim=64, move_dim=48, item_dim=32, ability_dim=32, type_dim=16, status_dim=8):
         super().__init__()
         sizes = load_vocab_sizes(vocab_path)
-        self.species_proj = nn.Sequential(nn.Linear(7, species_dim), nn.LayerNorm(species_dim), nn.GELU())
+        self.species_proj = nn.Sequential( nn.Linear(7, species_dim),
+                                           nn.LayerNorm(species_dim), 
+                                           nn.GELU() )
+        
         self.move_embed = nn.Embedding(sizes["num_moves"], move_dim, padding_idx=0)
         self.item_embed = nn.Embedding(sizes["num_items"], item_dim, padding_idx=0)
         self.ability_embed = nn.Embedding(sizes["num_abilities"], ability_dim, padding_idx=0)
         self.type_embed = nn.Embedding(sizes["num_types"], type_dim, padding_idx=0)
         self.status_embed = nn.Embedding(sizes["num_statuses"], status_dim, padding_idx=0)
+
         self.move_encoder = MoveEncoderBlock(move_dim=move_dim)
         self.unk = {k: unk_id(k, vocab_path) for k in ("item", "ability", "move")}
+        
         z = np.load(feature_path)
         for kind, dim in (("item", item_dim), ("ability", ability_dim), ("move", move_dim)):
             f = torch.from_numpy(z[f"{kind}_feat"]).float()
@@ -89,47 +94,49 @@ class SetBelief(nn.Module):
 
     def __init__(self, vocab_path="data/vocab.json", species_dim=32, hidden=256, species_dropout=0.3):
         super().__init__()
-        vv = load_vocab(vocab_path)
-        self.unk_species = vv["species"]["<unk>"]
-        self.unk_move = vv["move"]["<unk>"]
+        vocab = load_vocab(vocab_path)
+        stat_dim, type_dim, item_dim, ability_dim, move_dim = 32, 16, 32, 32, 48
+        self.unk_species = vocab["species"]["<unk>"]
+        self.unk_move = vocab["move"]["<unk>"]
         self.species_dropout = species_dropout
         self.cfg = dict(species_dim=species_dim, hidden=hidden, species_dropout=species_dropout)
-        self.species_emb = nn.Embedding(max(vv["species"].values()) + 3, species_dim)
+        self.species_emb = nn.Embedding(max(vocab["species"].values()) + 3, species_dim)
         nn.init.normal_(self.species_emb.weight, std=0.1)
-        self.stat_proj = nn.Sequential(nn.Linear(7, 32), nn.GELU())
-        self.type_emb = nn.Embedding(vv["type"]["<unk>"] + 2, 16)
-        self.item_emb = nn.Embedding(vv["item"]["<unk>"] + 2, 32)
-        self.ability_emb = nn.Embedding(vv["ability"]["<unk>"] + 2, 32)
-        self.move_emb = nn.Embedding(vv["move"]["<unk>"] + 2, 48)
-        self.num_dim = num_dim = NUM_DIM                             # 입력 수치 폭 (사전학습 체크포인트 이름 belief_<폭>.pt)
-        in_dim = species_dim + 32 + 3 * 16 + 32 + 32 + 48 + 1 + (11 + num_dim - 18)
+        self.stat_proj = nn.Sequential(nn.Linear(7, stat_dim), nn.GELU())
+        self.type_emb = nn.Embedding(vocab["type"]["<unk>"] + 2, type_dim)
+        self.item_emb = nn.Embedding(vocab["item"]["<unk>"] + 2, item_dim)
+        self.ability_emb = nn.Embedding(vocab["ability"]["<unk>"] + 2, ability_dim)
+        self.move_emb = nn.Embedding(vocab["move"]["<unk>"] + 2, move_dim)
+        self.num_dim = NUM_DIM                                       # 입력 수치 폭 (사전학습 체크포인트 이름 belief_<폭>.pt)
+        context_dim = 11 + NUM_DIM - 18                              # 배틀 상황 수치: opp_num의 0~10열 + 18열~끝 (11~17 종족값은 stat_proj로)
+        # forward의 torch.cat 순서와 같음: 종, 종족값, 타입 3개(1·2·테라), 도구, 특성, 공개 기술 합, 공개 기술 수, 배틀 상황
+        in_dim = species_dim + stat_dim + 3 * type_dim + item_dim + ability_dim + move_dim + 1 + context_dim
         self.net = nn.Sequential(nn.Linear(in_dim, hidden), nn.LayerNorm(hidden), nn.GELU(), nn.Linear(hidden, hidden), nn.GELU())
-        self.move = nn.Linear(hidden, vv["move"]["<unk>"] + 2)       # id 0..unk+1
-        self.item = nn.Linear(hidden, vv["item"]["<unk>"] + 2)
-        self.ability = nn.Linear(hidden, vv["ability"]["<unk>"] + 2)
+        self.move = nn.Linear(hidden, vocab["move"]["<unk>"] + 2)    # id 0..unk+1
+        self.item = nn.Linear(hidden, vocab["item"]["<unk>"] + 2)
+        self.ability = nn.Linear(hidden, vocab["ability"]["<unk>"] + 2)
         self.stat = nn.Linear(hidden, 6)
         self.spe = nn.Linear(hidden, SPE_BUCKETS)                    # 스피드 세트 구간 로짓 (matchup.speed_bucket_ratio 순서). 정답은 배틀 데이터의 상대 실제 스피드 (hidden_labels)
         self.register_buffer("spe_on", torch.zeros(()))              # 1 = spe 헤드를 학습함 (학습기가 켬). 0인 옛 체크포인트는 예전처럼 stat의 스피드 배율 하나로 계산
 
     def forward(self, opp_cat, opp_num):
-        cat = opp_cat.long()
-        sid = cat[..., 10].clamp(0, self.species_emb.num_embeddings - 1)
+        ids = opp_cat.long()
+        species_ids = ids[..., 10].clamp(0, self.species_emb.num_embeddings - 1)
         if self.training and self.species_dropout > 0:          # 처음 보는 종도 공개 정보/종족값만으로 예측하도록 종을 가림
-            sid = torch.where(torch.rand(sid.shape, device=sid.device) < self.species_dropout, torch.full_like(sid, self.unk_species), sid)
-        mv = cat[..., 5:9]
-        valid = (mv >= 1) & (mv < self.unk_move)                 # 공개된 기술 (0 빈칸, unk/숨김 제외)
-        moves = (self.move_emb(mv.clamp(0, self.move_emb.num_embeddings - 1)) * valid[..., None]).sum(2)
-        types = torch.cat([self.type_emb(cat[..., k].clamp(0, self.type_emb.num_embeddings - 1)) for k in (2, 3, 9)], -1)
-        x = torch.cat([self.species_emb(sid), self.stat_proj(opp_num[..., 11:18]), types,
-                       self.item_emb(cat[..., 0].clamp(0, self.item_emb.num_embeddings - 1)),
-                       self.ability_emb(cat[..., 1].clamp(0, self.ability_emb.num_embeddings - 1)),
-                       moves, valid.sum(-1, keepdim=True).float() / 4.0, opp_num[..., :11], opp_num[..., 18:self.num_dim]], -1)
-        h = self.net(x)
-        return {"move": self.move(h), "item": self.item(h), "ability": self.ability(h), "stat": self.stat(h), "spe": self.spe(h)}
+            hide = torch.rand(species_ids.shape, device=species_ids.device) < self.species_dropout
+            species_ids = torch.where(hide, torch.full_like(species_ids, self.unk_species), species_ids)
+        move_ids = ids[..., 5:9]
+        revealed = (move_ids >= 1) & (move_ids < self.unk_move)  # 공개된 기술 (0 빈칸, unk/숨김 제외)
+        revealed_moves = (self.move_emb(move_ids.clamp(0, self.move_emb.num_embeddings - 1)) * revealed[..., None]).sum(2)
+        types = torch.cat([self.type_emb(ids[..., column].clamp(0, self.type_emb.num_embeddings - 1)) for column in (2, 3, 9)], -1)
+        features = torch.cat([self.species_emb(species_ids), self.stat_proj(opp_num[..., 11:18]), types,
+                              self.item_emb(ids[..., 0].clamp(0, self.item_emb.num_embeddings - 1)),
+                              self.ability_emb(ids[..., 1].clamp(0, self.ability_emb.num_embeddings - 1)),
+                              revealed_moves, revealed.sum(-1, keepdim=True).float() / 4.0, opp_num[..., :11], opp_num[..., 18:self.num_dim]], -1)
+        hidden_state = self.net(features)
+        return {"move": self.move(hidden_state), "item": self.item(hidden_state), "ability": self.ability(hidden_state),
+                "stat": self.stat(hidden_state), "spe": self.spe(hidden_state)}
 
-
-# 3차원 어텐션 마스크(헤드별 편향)는 추론용 빠른 커널에서 학습 경로와 값이 달라짐(CLS 기준 2e-3) → 학습과 같은 일반 경로만 쓰도록 끔
-torch.backends.mha.set_fastpath_enabled(False)
 
 N_TOK = 64            # 포켓몬 12 + 기술 48 + 필드 3 + CLS 1
 MV_EXTRA = 4            # 기술 토큰 추가 수치: 배율, 데미지, KO + 선공 기대값 fm
@@ -181,6 +188,9 @@ class EntityPokemonNetV8(nn.Module):
                  species_dim: int = 32, belief_hidden: int = 256, belief_species_dropout: float = 0.3,
                  mon_moves: bool = False, pair_glu: int = 0, pair_mode: str = "glu"):
         super().__init__()
+        # 3차원 어텐션 마스크(헤드별 편향)는 추론용 빠른 커널에서 학습 경로와 값이 달라짐(CLS 기준 2e-3) → 학습과 같은 일반 경로만 쓰도록 끔.
+        # PyTorch 전역 설정이라 이 모델을 만들면 프로세스 전체에 적용됨
+        torch.backends.mha.set_fastpath_enabled(False)
         self.cfg = dict(model="v8", d_model=d_model, n_layers=n_layers, n_heads=n_heads, ff_mult=ff_mult, dropout=dropout,
                         history_dim=history_dim, hist_layers=hist_layers, latent_dim=latent_dim, head_width=head_width,
                         species_dim=species_dim, belief_hidden=belief_hidden, belief_species_dropout=belief_species_dropout, my_pos=my_pos)
