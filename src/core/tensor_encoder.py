@@ -2,7 +2,7 @@ import torch
 import numpy as np
 import json
 from functools import lru_cache
-from typing import Dict, Any, Tuple, List, Optional
+from typing import Dict, Any, Literal, Tuple, List, Optional, TypedDict
 
 from poke_env.battle import Effect
 
@@ -60,33 +60,45 @@ def _norm_id(x: Any) -> str:
     return to_id(extract_enum_str(x))
 
 
+class Vocab(TypedDict):
+    """vocab.json: 종류별 {이름: id}. 0 = 빈 슬롯, <unk> = 사전에 없는 개체(각 사전의 마지막 번호),
+    <unk>+1 = 아직 안 드러난 값(기술/도구/특성만)"""
+    species: dict[str, int]
+    move: dict[str, int]
+    item: dict[str, int]
+    ability: dict[str, int]
+    type: dict[str, int]
+    status: dict[str, int]
+
+
+Kind = Literal["species", "move", "item", "ability", "type", "status"]
+
+
 @lru_cache
-def load_vocab(path: str = "data/vocab.json") -> dict:
-    """어휘 사전 {종류: {이름: id}}. 캐시된 dict를 공유하므로 읽기 전용. 파일이 없으면 바로 에러"""
+def load_vocab(path: str = "data/vocab.json") -> Vocab:
+    """어휘 사전. 캐시된 dict를 공유하므로 읽기 전용. 파일이 없거나 종류가 빠졌으면 바로 에러"""
     with open(path, encoding="utf-8") as f:
-        return json.load(f)
+        v = json.load(f)
+    if missing := Vocab.__required_keys__ - v.keys():
+        raise ValueError(f"{path}: 종류 {sorted(missing)} 없음")
+    return v
 
 
-def unk_id(kind: str, vocab_path: str = "data/vocab.json") -> int:
+def unk_id(kind: Kind, vocab_path: str = "data/vocab.json") -> int:
     """사전에 없는 개체의 id. 숨김 값(아직 안 드러난 도구/특성/기술) id = unk+1, 둘 다 숨김 정보 정답으로 쓰지 않음"""
     return load_vocab(vocab_path)[kind]["<unk>"]
 
 
 class IdMapper:
-    """
-    vocab.json 기반 문자열 -> 고유 ID 변환
-    - 0: 빈 슬롯 (Strict Padding)
-    - <unk>: 사전에 등록되지 않은 처음 본 개체 (novel)
-    - <unk>+1: 아직 안 드러난 값 (hidden) — 도구/특성/기술에만 사용
-    """
+    """이름 -> vocab id 변환 (id 규칙은 Vocab 참조)"""
     def __init__(self, vocab_path: str = "data/vocab.json"):
-        self.vocab = load_vocab(vocab_path)
+        self.vocab: Vocab = load_vocab(vocab_path)
 
-    def slot_id(self, kind: str, name: Any, hidden: bool = False) -> int:
+    def slot_id(self, kind: Kind, name: Any, hidden: bool = False) -> int:
         """도구/특성/기술 ID. 0 = 빈 자리, <unk> = 어휘에 없는 처음 본 개체, unk+1 = 아직 안 드러난 값(hidden)"""
         return self.vocab[kind]["<unk>"] + 1 if hidden else self.get_id(kind, name)
 
-    def get_id(self, kind: str, name: Any) -> int:
+    def get_id(self, kind: Kind, name: Any) -> int:
         """
         이름/Enum을 파싱하여 ID를 반환.
         - 파라미터가 없거나 빈 경우: 0 (오직 빈 슬롯/패딩)

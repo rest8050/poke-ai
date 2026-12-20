@@ -7,15 +7,12 @@ from src.core.model import build_model
 
 torch.manual_seed(0)
 m = build_model({"model": "v8"}).eval()
-assert m.embeddings.has_feat, "data/entity_features.npz 없음 → python tools/build_entity_features.py"
 z = np.load("data/entity_features.npz")
 seen = torch.from_numpy(np.flatnonzero(z["item_seen"] > 0)[:8]); unseen = torch.from_numpy(np.flatnonzero(z["item_seen"] == 0)[:8])
 
 with torch.no_grad():
     a = m.embeddings._emb("item", torch.cat([seen, unseen]))
-    m.embeddings.has_feat = False
-    b = m.embeddings._emb("item", torch.cat([seen, unseen]))
-    m.embeddings.has_feat = True
+    b = m.embeddings.item_embed(torch.cat([seen, unseen]))         # 특징 투영 없이 ID 임베딩만
 assert torch.equal(a, b), "0 초기화 투영인데 출력이 달라짐"
 
 with torch.no_grad():

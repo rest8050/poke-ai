@@ -108,7 +108,7 @@ with torch.no_grad():
     qo = model._prob(oc[..., 1], model.belief(oc, flat[4])["ability"])
     out_e = model._expected_emb("ability", ids, qo, B).view(B, 12, -1)
     plain = E._emb("ability", ids).view(B, 12, -1)
-    w = E.ability_embed.weight + (E.ability_proj(E.ability_feat) if E.has_feat else 0)
+    w = E.ability_embed.weight + E.ability_proj(E.ability_feat)
     assert torch.allclose(out_e[:, :6], plain[:, :6]) and torch.allclose(out_e[:, 9:], plain[:, 9:]), "공개/내 쪽 임베딩이 바뀜"
     assert torch.allclose(out_e[:, 6:9], qo[:, :3] @ w[:A], atol=1e-5), "숨겨진 값이 q @ 표가 아님"
     assert not torch.allclose(out_e[:, 6:9], plain[:, 6:9]), "숨겨진 값이 숨김 임베딩 그대로"

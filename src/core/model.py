@@ -3,7 +3,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import json
-import os
 
 import numpy as np
 
@@ -45,27 +44,21 @@ class PokemonEmbeddingLayer(nn.Module):
         self.status_embed = nn.Embedding(sizes["num_statuses"], status_dim, padding_idx=0)
         self.move_encoder = MoveEncoderBlock(move_dim=move_dim)
         self.unk = {k: unk_id(k, vocab_path) for k in ("item", "ability", "move")}
-        self.has_feat = os.path.exists(feature_path)
-        if self.has_feat:
-            z = np.load(feature_path)
-            for kind, dim in (("item", item_dim), ("ability", ability_dim), ("move", move_dim)):
-                f = torch.from_numpy(z[f"{kind}_feat"]).float()
-                assert f.size(0) == getattr(self, f"{kind}_embed").num_embeddings, f"{kind} 특징 표 크기가 vocab과 다름 → 표를 다시 생성"
-                self.register_buffer(f"{kind}_feat", f, persistent=False)
-                proj = nn.Linear(f.size(1), dim)
-                nn.init.zeros_(proj.weight); nn.init.zeros_(proj.bias)
-                setattr(self, f"{kind}_proj", proj)
+        z = np.load(feature_path)
+        for kind, dim in (("item", item_dim), ("ability", ability_dim), ("move", move_dim)):
+            f = torch.from_numpy(z[f"{kind}_feat"]).float()
+            assert f.size(0) == getattr(self, f"{kind}_embed").num_embeddings, f"{kind} 특징 표 크기가 vocab과 다름 → 표를 다시 생성"
+            self.register_buffer(f"{kind}_feat", f, persistent=False)
+            proj = nn.Linear(f.size(1), dim)
+            nn.init.zeros_(proj.weight); nn.init.zeros_(proj.bias)
+            setattr(self, f"{kind}_proj", proj)
 
     def _table(self, kind):
         """임베딩 표 전체 [V, D] = embed.weight + proj(feat)"""
-        w = getattr(self, f"{kind}_embed").weight
-        return w + getattr(self, f"{kind}_proj")(getattr(self, f"{kind}_feat")) if self.has_feat else w
+        return getattr(self, f"{kind}_embed").weight + getattr(self, f"{kind}_proj")(getattr(self, f"{kind}_feat"))
 
     def _emb(self, kind, ids):
-        e = getattr(self, f"{kind}_embed")(ids)
-        if not self.has_feat:
-            return e
-        return e + getattr(self, f"{kind}_proj")(getattr(self, f"{kind}_feat")[ids])
+        return getattr(self, f"{kind}_embed")(ids) + getattr(self, f"{kind}_proj")(getattr(self, f"{kind}_feat")[ids])
 
 
 # ===== belief: 상대 세트 추정(belief) 모듈: 상대 포켓몬의 숨겨진 기술/도구/특성을 예측. 종 ID는 여기에서만 쓰임(트렁크에는 안 들어감). =====
