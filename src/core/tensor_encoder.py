@@ -61,14 +61,14 @@ def _norm_id(x: Any) -> str:
 
 
 class Vocab(TypedDict):
-    """vocab.json: 종류별 {이름: id}. 0 = 빈 슬롯, <unk> = 사전에 없는 개체(각 사전의 마지막 번호),
-    <unk>+1 = 아직 안 드러난 값(기술/도구/특성만)"""
-    species: dict[str, int]
-    move: dict[str, int]
-    item: dict[str, int]
-    ability: dict[str, int]
-    type: dict[str, int]
-    status: dict[str, int]
+    """vocab.json: 종류별 {Showdown id 문자열: 번호}. 번호는 임베딩 표의 행 번호로 쓰는 정수:
+    0 = 빈 슬롯, 1.. = 사전 항목, <unk> = 사전에 없는 개체(각 사전의 마지막 번호), <unk>+1 = 아직 안 드러난 값(기술/도구/특성만)"""
+    species: dict[str, int]  # 종 (예: "gholdengo", "urshifurapidstrike")
+    move: dict[str, int]  # 기술 (예: "makeitrain")
+    item: dict[str, int]  # 도구 (예: "choicescarf")
+    ability: dict[str, int]  # 특성 (예: "goodasgold")
+    type: dict[str, int]  # 타입 (예: "steel", "stellar")
+    status: dict[str, int]  # 상태이상 (예: "brn", "slp", "fnt")
 
 
 Kind = Literal["species", "move", "item", "ability", "type", "status"]
