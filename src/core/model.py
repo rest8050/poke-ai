@@ -1,4 +1,4 @@
-"""정책/가치 네트워크 (엔티티 토큰 모델 v8). arch: {"model": "v8", "my_pos": false}. 변경 이력은 git log 참조."""
+"""정책/가치 네트워크 (엔티티 토큰 모델, cfg의 "model": "v8"). arch: {"model": "v8", "my_pos": false}. 변경 이력은 git log 참조."""
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -141,8 +141,13 @@ class SetBelief(nn.Module):
 
 
 N_TOK = 64            # 포켓몬 12 + 기술 48 + 필드 3 + CLS 1
+# 토큰 배치: 포켓몬 0~11 (내 0~5, 상대 6~11), 기술 12~59 (포켓몬마다 4칸: 내 12~35, 상대 36~59), 필드 60~62, CLS 63
+MON_TOKENS, MY_MON_TOKENS, OPP_MON_TOKENS = slice(0, 12), slice(0, 6), slice(6, 12)
+MOVE_TOKENS, MY_MOVE_TOKENS, OPP_MOVE_TOKENS = slice(12, 60), slice(12, 36), slice(36, 60)
+CLS_TOKEN = 63
+# 행동 22칸 (player.decode_action과 같은 배치): 기술 0~3, 테라 기술 4~7, 교체 8~13, 14~21은 쓰지 않음(항상 막힘)
+MOVE_ACTIONS, TERA_ACTIONS, SWITCH_ACTIONS = slice(0, 4), slice(4, 8), slice(8, 14)
 MV_EXTRA = 4            # 기술 토큰 추가 수치: 배율, 데미지, KO + 선공 기대값 fm
-BASE_IN = 177 + NUM_DIM         # 포켓몬 토큰 기본 입력 차원 (종족값 투영 64 + 도구/특성/타입/상태/테라 임베딩 + 배틀 수치 + 이벤트 증거)
 K_GUESS = 12          # 마리당 후보 기술 수 (숨은 기술 재현율, 나중에 드러난 기술 기준: 상위 4 0.73 / 8 0.94 / 12 0.98. 실제 세트 기준(v9, 활성, 습득 기술 표 적용): 0.70 / 0.91 / 0.97)
 PLAUSIBLE = 0.15      # 이 이상의 세트 포함 확률이면 "그럴듯한" 후보
 MULT_RANGE = (0.6, 1.25)
@@ -153,6 +158,9 @@ G_DIM = LEG_G + EFFECT_DIM + 1   # 전역 요약: 합법성 요약 + 양쪽 활�
 
 
 class PairGLU(nn.Module):
+    """기술 토큰 48개 x 포켓몬 토큰 12개의 모든 쌍에 대해 게이트(GLU)로 "이 기술이 저 포켓몬에게 얼마나 중요한가"를 계산.
+    결과는 두 곳에 쓰임: 기술<->포켓몬 어텐션 편향(헤드별), 기술 토큰에 더할 값(포켓몬 쪽으로 모은 합).
+    쌍의 관계 rel: 0 = 기술의 주인, 1 = 같은 편 다른 포켓몬, 2 = 상대 편. 출력층은 0으로 시작(처음엔 영향 없음)"""
     def __init__(self, d, k, n_heads):
         super().__init__()
         self.ln = nn.LayerNorm(d)
@@ -168,20 +176,20 @@ class PairGLU(nn.Module):
     def forward(self, x, mon_pad):
         """x [B,64,d] 해당 층 입력, mon_pad [B,12] 빈 칸. 반환 (편향 [B,H,64,64] 전체 크기, 기술 토큰에 더할 값 [B,48,d])"""
         h = self.ln(x)
-        v = self.v(h[:, 12:60])[:, :, None]                             # [B,48,1,k]
-        g = self.g(h[:, :12])[:, None] + self.rel(self.rel_idx)[None]    # [B,48,12,k]
+        v = self.v(h[:, MOVE_TOKENS])[:, :, None]                       # [B,48,1,k]
+        g = self.g(h[:, MON_TOKENS])[:, None] + self.rel(self.rel_idx)[None]    # [B,48,12,k]
         z = v * torch.sigmoid(g)
         pb = self.to_bias(z).permute(0, 3, 1, 2)                         # [B,H,48,12]
-        full = F.pad(pb, (0, N_TOK - 12, 12, N_TOK - 60))                # 행 12..59, 열 0..11
+        full = F.pad(pb, (0, N_TOK - MON_TOKENS.stop, MOVE_TOKENS.start, N_TOK - MOVE_TOKENS.stop))    # 행 = 기술 토큰, 열 = 포켓몬 토큰
         keep = (~mon_pad).to(z.dtype)[:, None, :, None]
         return full + full.transpose(2, 3), self.to_tok((z * keep).sum(2) / 12.0)
 
 
-def _mx(x):           # [..., 4(기술), 4(채널)] 중 앞 3채널(배율, 데미지, KO)의 기술별 최댓값 → [..., 3]
+def _max_over_moves(x):    # [..., 4(기술), 4(채널)] 중 앞 3채널(배율, 데미지, KO)을 기술 4개에 걸쳐 최댓값 → [..., 3]
     return x[..., :3].amax(-2)
 
 
-class EntityPokemonNetV8(nn.Module):
+class EntityPokemonNet(nn.Module):
     ACTION_DIM = 22
 
     def __init__(self, vocab_path: str = "data/vocab.json", my_pos: bool = True, d_model: int = 256, n_layers: int = 6, n_heads: int = 8,
@@ -197,9 +205,6 @@ class EntityPokemonNetV8(nn.Module):
                         history_dim=history_dim, hist_layers=hist_layers, latent_dim=latent_dim, head_width=head_width,
                         species_dim=species_dim, belief_hidden=belief_hidden, belief_species_dropout=belief_species_dropout, my_pos=my_pos)
         self.mon_moves = mon_moves
-        if mon_moves:                 # 포켓몬 토큰에 자기 기술 가방(공개된 기술 임베딩 합 + 숨은 칸은 세트 추정 기대값)을 직접 입력. 켰을 때만 cfg에 기록
-            self.cfg["mon_moves"] = True
-            self.bag_proj = nn.Linear(48, d_model)
         self.pair_k = pair_glu
         assert pair_mode == "glu", "pair_mode는 glu만 지원 (bilin/add는 효과 없어 제거)"
         if pair_glu:                  # 기술 x 포켓몬 쌍 모듈(이 파일의 PairGLU, 층마다 하나): 켰을 때만 cfg에 기록
@@ -210,14 +215,22 @@ class EntityPokemonNetV8(nn.Module):
         self.latent_dim = latent_dim
         pos = torch.ones(12) if my_pos else torch.tensor([0.0] * 6 + [1.0] * 6)       # 내 쪽 슬롯/기술 칸 순서는 임의(팀 export 순서)라서 끌 수 있음. 상대 쪽 순서는 공개된 순서라 정보가 있어 유지
         self.register_buffer("pos_gate", pos, persistent=False)
-        self.embeddings = PokemonEmbeddingLayer(vocab_path=vocab_path, feature_path="data/entity_features.npz")
+        self.embeddings = E = PokemonEmbeddingLayer(vocab_path=vocab_path, feature_path="data/entity_features.npz")
+        move_dim = E.move_embed.embedding_dim
+        if mon_moves:                 # 포켓몬 토큰에 자기 기술 가방(공개된 기술 임베딩 합 + 숨은 칸은 세트 추정 기대값)을 직접 입력. 켰을 때만 cfg에 기록
+            self.cfg["mon_moves"] = True
+            self.bag_proj = nn.Linear(move_dim, d_model)
         self.matchup = Matchup(vocab_path)
         self.belief = SetBelief(vocab_path, species_dim, belief_hidden, belief_species_dropout)
         self.register_buffer("move_table", build_move_table(vocab_path), persistent=False)
         self.unk_move = nn.Parameter(torch.zeros(d))                        # 미공개 기술 칸 표시
-        self.hid_proj = nn.Linear(1 + MOVE_NUM_DIM + 48, d)                 # 후보 기술 혼합(확률 합, 수치, 임베딩) -> 상대 포켓몬 토큰
-        self.mon_proj = nn.Sequential(nn.Linear(BASE_IN + MON_X + 1 + 1, d), nn.LayerNorm(d))      # + 공개된 기술 수 + 교체 가능 플래그
-        self.move_proj = nn.Sequential(nn.Linear(142 + MV_EXTRA + 1, d), nn.LayerNorm(d))          # + 사용 가능 플래그
+        self.hid_proj = nn.Linear(1 + MOVE_NUM_DIM + move_dim, d)           # 후보 기술 혼합(확률 합, 수치, 임베딩) -> 상대 포켓몬 토큰
+        # 포켓몬 토큰 입력 (_encode_turn의 parts 순서): 종족값 투영 + 도구 + 특성 + 타입 3개(1·2·테라) + 상태 + 배틀 수치(종족값 7열 제외)
+        mon_base_dim = (E.species_proj[0].out_features + E.item_embed.embedding_dim + E.ability_embed.embedding_dim
+                        + 3 * E.type_embed.embedding_dim + E.status_embed.embedding_dim + NUM_DIM - 7)
+        self.mon_proj = nn.Sequential(nn.Linear(mon_base_dim + MON_X + 1 + 1, d), nn.LayerNorm(d))      # + 매치업 추가 수치 + 공개된 기술 수 + 교체 가능 플래그
+        # 기술 토큰 입력 (mv_in 순서): 기술 인코더 출력 + 원래 임베딩 + 기술 수치 + 매치업 추가 수치 + 사용 가능 플래그
+        self.move_proj = nn.Sequential(nn.Linear(move_dim + move_dim + MOVE_NUM_DIM + MV_EXTRA + 1, d), nn.LayerNorm(d))
         self.field_proj = nn.Sequential(nn.Linear(FIELD_DIM, d), nn.GELU(), nn.Linear(d, 3 * d))
         self.cls = nn.Parameter(torch.zeros(1, 1, d))
         self.role_emb, self.side_emb, self.slot_emb = nn.Embedding(4, d), nn.Embedding(2, d), nn.Embedding(6, d)
@@ -244,14 +257,9 @@ class EntityPokemonNetV8(nn.Module):
         self.switch_score = nn.Sequential(nn.Linear(latent_dim + d + CAND_N + G_DIM + 1, head_width), nn.GELU(), nn.Linear(head_width, 1))
         self.type_head = nn.Sequential(nn.Linear(latent_dim + CAND_N + 2 + G_DIM, head_width), nn.GELU(), nn.Linear(head_width, 2))
         is_switch = torch.zeros(self.ACTION_DIM, dtype=torch.bool)
-        is_switch[8:14] = True
+        is_switch[SWITCH_ACTIONS] = True
         self.register_buffer("is_switch", is_switch, persistent=False)
         self.value_head = nn.Sequential(nn.Linear(latent_dim, 64), nn.GELU(), nn.Linear(64, 1))
-
-    def _fit_field(self, fv):
-        """field_vec 폭을 이 모델이 학습한 폭에 맞춤: 더 넓으면(인코더가 뒤에 열을 추가) 뒤를 버리고, 더 좁으면(옛 데이터) 0으로 채움"""
-        n = self.field_proj[0].in_features
-        return fv[..., :n] if fv.size(-1) >= n else F.pad(fv, (0, n - fv.size(-1)))
 
     def _history(self, turn_seq):
         B, T = turn_seq.size(0), turn_seq.size(1)
@@ -270,13 +278,13 @@ class EntityPokemonNetV8(nn.Module):
         fd = self.bias_def[layer](D).permute(0, 3, 1, 2)                       # [B,H,6,24]
         fo = self.bias_off[layer](O).permute(0, 3, 1, 2)
         b = D.new_zeros(B, NH, N_TOK, N_TOK)
-        b[:, :, 0:6, 36:60] = fd
-        b[:, :, 36:60, 0:6] = fd.transpose(2, 3)
-        b[:, :, 6:12, 12:36] = fo
-        b[:, :, 12:36, 6:12] = fo.transpose(2, 3)
+        b[:, :, MY_MON_TOKENS, OPP_MOVE_TOKENS] = fd
+        b[:, :, OPP_MOVE_TOKENS, MY_MON_TOKENS] = fd.transpose(2, 3)
+        b[:, :, OPP_MON_TOKENS, MY_MOVE_TOKENS] = fo
+        b[:, :, MY_MOVE_TOKENS, OPP_MON_TOKENS] = fo.transpose(2, 3)
         fh = self.bias_hid[layer](H).permute(0, 3, 1, 2)                       # [B,heads,6(내),6(상대)]
-        b[:, :, 0:6, 6:12] = fh
-        b[:, :, 6:12, 0:6] = fh.transpose(2, 3)
+        b[:, :, MY_MON_TOKENS, OPP_MON_TOKENS] = fh
+        b[:, :, OPP_MON_TOKENS, MY_MON_TOKENS] = fh.transpose(2, 3)
         return b
 
     def _top_guess(self, logits, opp_cat, opp_mv, opp_num):
@@ -302,14 +310,14 @@ class EntityPokemonNetV8(nn.Module):
     @staticmethod
     def _legal_summary(leg, off_act, n_rev):
         """leg [B,22] (0/1), off_act [B,4,4] 활성 포켓몬의 기술 4칸 x (배율, 데미지, KO, 공격기) vs 상대 활성, n_rev [B] 공개된 활성 기술 수 -> [B, LEG_G]. 교체는 칸별 비트가 아니라 개수만 (슬롯 순서 통로 제거)"""
-        mv = leg[:, :4]
-        n_normal, n_attack, n_sw = mv.sum(1), (mv * off_act[..., 3]).sum(1), leg[:, 8:14].sum(1)
+        mv = leg[:, MOVE_ACTIONS]
+        n_normal, n_attack, n_sw = mv.sum(1), (mv * off_act[..., 3]).sum(1), leg[:, SWITCH_ACTIONS].sum(1)
         one_move = ((n_normal == 1) & (n_rev >= 2)).float()
         lock = (n_rev - n_normal).clamp_min(0) / 4.0                                     # 기술이 몇 개 막혀 있나 (고정·도발·PP 소진 등)
         full = off_act[..., :3].amax(1)
         legal_off = torch.where(mv[..., None] > 0, off_act[..., :3], torch.full_like(off_act[..., :3], -1.0)).amax(1).clamp_min(0)
         lost = torch.stack([(full[:, 1] - legal_off[:, 1]).clamp_min(0), (full[:, 2] - legal_off[:, 2]).clamp_min(0)], -1)
-        return torch.cat([leg[:, :8], torch.stack([n_normal / 4.0, n_attack / 4.0, n_sw / 5.0, leg[:, 4:8].amax(1), one_move, lock], -1), legal_off, lost], -1)
+        return torch.cat([leg[:, MOVE_ACTIONS], leg[:, TERA_ACTIONS], torch.stack([n_normal / 4.0, n_attack / 4.0, n_sw / 5.0, leg[:, TERA_ACTIONS].amax(1), one_move, lock], -1), legal_off, lost], -1)
 
     @staticmethod
     def _prob(ids, logits, allow=None):
@@ -353,18 +361,19 @@ class EntityPokemonNetV8(nn.Module):
         my_act_on_opp = OS[ar, :, act_m]                                           # [B,6(o),4,4] 내 활성 기술이 상대 포켓몬 o에게
         h_my, h_opp = H[ar, :, act_o], H[ar, act_m]                                # 상대 활성의 숨은 기술 -> 내 i / 상대 o의 숨은 기술 -> 내 활성 [B,6,6]
         mon_extra = torch.cat([
-            torch.cat([_mx(def_opp_act), _mx(off_vs_opp_act), M["spd_my"][..., None], h_my, torch.zeros_like(stat)], -1),
-            torch.cat([_mx(thr_on_my_act), _mx(my_act_on_opp), M["spd_opp"][..., None], h_opp, stat], -1)], 1)          # [B,12,15]
+            torch.cat([_max_over_moves(def_opp_act), _max_over_moves(off_vs_opp_act), M["spd_my"][..., None], h_my, torch.zeros_like(stat)], -1),
+            torch.cat([_max_over_moves(thr_on_my_act), _max_over_moves(my_act_on_opp), M["spd_opp"][..., None], h_opp, stat], -1)], 1)          # [B,12,15]
         mv_extra = torch.cat([off_vs_opp_act[..., :3], thr_on_my_act[..., :3]], 1)                                      # [B,12,4,3]
         mv_extra = torch.cat([mv_extra, torch.cat([M["fm_my"], M["fm_opp"]], 1)[..., None]], -1)                       # [B,12,4,4] + 선공 기대값
         bench_thr = DS[..., :3].amax((2, 3))[..., 1:]                                                                   # 후보 i가 상대 전체의 공개 기술에 맞는 최대 데미지/KO
-        cand = torch.cat([_mx(def_opp_act), _mx(off_vs_opp_act), M["spd_my"][..., None], bench_thr, h_my], -1)         # [B,6,11]
+        cand = torch.cat([_max_over_moves(def_opp_act), _max_over_moves(off_vs_opp_act), M["spd_my"][..., None], bench_thr, h_my], -1)         # [B,6,11]
         mon_extra = torch.cat([mon_extra, torch.cat([ent, torch.zeros_like(ent)], 1)[..., None]], -1)      # 진입 피해 비율 (상대 쪽 0)
         cand = torch.cat([cand, ent[..., None], entry_opp], -1)                                                         # [B,6,15]
         return D, O, H, mon_extra, mv_extra, cand, ar, act_m, M["exit_heal"]
 
     def _encode_turn(self, my_team_cat, my_team_num, my_move_num, opp_team_cat, opp_team_num, opp_move_num, field_vec, legal=None):
-        field_vec = self._fit_field(field_vec)
+        if field_vec.size(-1) != self.field_proj[0].in_features:
+            raise ValueError(f"field_vec 폭 {field_vec.size(-1)} != 모델 {self.field_proj[0].in_features}: 데이터를 현재 인코더로 다시 빌드")
         B, dev, d = my_team_cat.size(0), my_team_cat.device, self.d
         cat = torch.cat([my_team_cat[..., :10], opp_team_cat[..., :10]], 1).reshape(B * 12, 10)
         num = torch.cat([my_team_num, opp_team_num], 1).reshape(B * 12, -1)
@@ -396,9 +405,9 @@ class EntityPokemonNetV8(nn.Module):
         is_act = torch.zeros(B, 6, dtype=torch.bool, device=dev)
         is_act[ar, act_m] = True
         mon_flag = torch.ones(B, 12, device=dev)
-        mon_flag[:, :6] = torch.where(is_act, torch.ones_like(leg[:, 8:14]), leg[:, 8:14])          # 활성은 해당 없음(1), 나머지는 교체 가능 여부
+        mon_flag[:, :6] = torch.where(is_act, torch.ones_like(leg[:, SWITCH_ACTIONS]), leg[:, SWITCH_ACTIONS])          # 활성은 해당 없음(1), 나머지는 교체 가능 여부
         mv_flag = torch.ones(B, 12, 4, device=dev)
-        mv_flag[ar, act_m] = leg[:, :4]                                                              # 내 활성 포켓몬의 기술 4칸만 합법성이 의미 있음
+        mv_flag[ar, act_m] = leg[:, MOVE_ACTIONS]                                                              # 내 활성 포켓몬의 기술 4칸만 합법성이 의미 있음
         off_act = O.view(B, 6, 6, 4, 4)[ar, opp_act][ar, act_m]                                      # [B,4,4] 내 활성의 기술 4칸이 상대 활성에게
         n_rev_act = (my_move_num[ar, act_m].abs().sum(-1) > 0).sum(-1).float()
         leg_g = torch.cat([self._legal_summary(leg, off_act, n_rev_act), field_vec[:, EFFECT_START:EFFECT_START + EFFECT_DIM], exit_heal[:, None]], -1)      # 합법성 요약 + 양쪽 활성의 효과 열 + 재생력 회복량
@@ -414,7 +423,7 @@ class EntityPokemonNetV8(nn.Module):
         mon = mon + torch.cat([torch.zeros_like(mon[:, :6]), self.hid_proj(g)], 1)
         if self.mon_moves:      # 기술 가방: 양쪽 같은 경로. 내 쪽은 전부 공개라 숨은 항이 0, 상대는 공개되면 실제 임베딩이 들어가고 숨은 칸 기대값은 그만큼 줄어듦
             bag = (raw * revealed[..., None]).sum(1).view(B, 12, -1)
-            bag = bag + torch.cat([torch.zeros_like(bag[:, :6]), g[..., -48:].to(bag.dtype)], 1)
+            bag = bag + torch.cat([torch.zeros_like(bag[:, :6]), g[..., 1 + MOVE_NUM_DIM:].to(bag.dtype)], 1)     # g의 임베딩 부분
             mon = mon + self.bag_proj(bag)
         mv = self.move_proj(mv_in).view(B, 12, 4, d) + base[:, :, None] + self.mslot_emb.weight[None, None] * self.pos_gate[None, :, None, None] + self.role_emb.weight[1]
         fld = self.field_proj(field_vec).view(B, 3, d) + self.fld_emb.weight[None] + self.role_emb.weight[2]
@@ -422,7 +431,7 @@ class EntityPokemonNetV8(nn.Module):
         x = torch.cat([mon, mv.reshape(B, 48, d), fld, cls], 1)
         mon_pad = (num[:, 11] == 0).view(B, 12)
         unrevealed = ~revealed.view(B, 12, 4) & ~mon_pad[:, :, None]
-        x = torch.cat([x[:, :12], x[:, 12:60] + unrevealed.reshape(B, 48, 1) * self.unk_move, x[:, 60:]], 1)
+        x = torch.cat([x[:, MON_TOKENS], x[:, MOVE_TOKENS] + unrevealed.reshape(B, 48, 1) * self.unk_move, x[:, MOVE_TOKENS.stop:]], 1)
         pad = torch.cat([mon_pad, mon_pad[:, :, None].expand(B, 12, 4).reshape(B, 48), mon_pad.new_zeros(B, 4)], 1)
         pad_f = torch.zeros(B, 1, 1, N_TOK, device=dev, dtype=x.dtype).masked_fill(pad[:, None, None, :], float("-inf"))
         for li, layer in enumerate(self.layers):
@@ -430,21 +439,21 @@ class EntityPokemonNetV8(nn.Module):
             if self.pair_k:
                 pb, pt = self.pair[li](x, mon_pad)
                 bias = bias + pb.to(x.dtype)
-                x = torch.cat([x[:, :12], x[:, 12:60] + pt.to(x.dtype), x[:, 60:]], 1)
+                x = torch.cat([x[:, MON_TOKENS], x[:, MOVE_TOKENS] + pt.to(x.dtype), x[:, MOVE_TOKENS.stop:]], 1)
             mask = (bias + pad_f).reshape(B * self.n_heads, N_TOK, N_TOK)
             x = layer(x, src_mask=mask)
         out = self.norm(x)
-        my_mon = out[:, :6]
-        return {"cls": out[:, 63], "my_mon": my_mon, "active_mon": my_mon[ar, act_m], "opp_active_mon": out[:, 6:12][ar, opp_act],
-                "active_mv": out[:, 12:60].view(B, 12, 4, d)[:, :6][ar, act_m], "belief_logits": belief_logits, "cand": cand,
-                "field": field_vec, "act_m": act_m, "leg_g": leg_g, "leg_sw": leg[:, 8:14]}
+        my_mon = out[:, MY_MON_TOKENS]
+        return {"cls": out[:, CLS_TOKEN], "my_mon": my_mon, "active_mon": my_mon[ar, act_m], "opp_active_mon": out[:, OPP_MON_TOKENS][ar, opp_act],
+                "active_mv": out[:, MY_MOVE_TOKENS].view(B, 6, 4, d)[ar, act_m], "belief_logits": belief_logits, "cand": cand,
+                "field": field_vec, "act_m": act_m, "leg_g": leg_g, "leg_sw": leg[:, SWITCH_ACTIONS]}
 
     def _heads(self, enc, history, action_mask=None):
         B = history.size(0)
         lg = enc["leg_g"].to(history.dtype)
         latent = self.fusion(torch.cat([enc["cls"], history, lg, enc["active_mon"], enc["opp_active_mon"]], -1))
         cand = enc["cand"]
-        ok = action_mask[:, 8:14] if action_mask is not None else torch.ones(B, 6, dtype=torch.bool, device=latent.device)
+        ok = action_mask[:, SWITCH_ACTIONS] if action_mask is not None else torch.ones(B, 6, dtype=torch.bool, device=latent.device)
         act_feat = cand[torch.arange(B, device=latent.device), enc["act_m"]]
         best_off = torch.where(ok, cand[..., 4], torch.full_like(cand[..., 4], -1.0)).amax(1, keepdim=True).clamp_min(0)
         min_thr = torch.where(ok, cand[..., 7], torch.full_like(cand[..., 7], 9.0)).amin(1, keepdim=True)
@@ -452,7 +461,7 @@ class EntityPokemonNetV8(nn.Module):
         mv_in = torch.cat([latent[:, None].expand(-1, 4, -1), enc["active_mv"], enc["active_mon"][:, None].expand(-1, 4, -1)], -1)
         sw_in = torch.cat([latent[:, None].expand(-1, 6, -1), enc["my_mon"], cand, lg[:, None].expand(-1, 6, -1), enc["leg_sw"][..., None].to(lg.dtype)], -1)
         mv, sw = self.move_score(mv_in), self.switch_score(sw_in).squeeze(-1)
-        detail = torch.cat([mv[..., 0], mv[..., 1], sw, latent.new_full((B, 8), -1e9)], 1)
+        detail = torch.cat([mv[..., 0], mv[..., 1], sw, latent.new_full((B, self.ACTION_DIM - SWITCH_ACTIONS.stop), -1e9)], 1)    # 행동 순서: 기술, 테라 기술, 교체, 안 쓰는 칸
         type_logits = self.type_head(torch.cat([latent, act_feat, best_off, min_thr, lg], -1))
         if action_mask is not None:
             detail = detail.masked_fill(~action_mask, -1e9)
@@ -501,7 +510,7 @@ def build_model(cfg: dict) -> nn.Module:
     cfg = dict(cfg)
     kind = cfg.pop("model", None)
     if kind == "v8":
-        return EntityPokemonNetV8(**cfg)
+        return EntityPokemonNet(**cfg)
     raise ValueError(f"지원하지 않는 구조: {kind} (v1/v6/v9 구조는 제거됨)")
 
 

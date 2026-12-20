@@ -1,5 +1,5 @@
 """모델 v8(v7 규칙 + 숨은 특성/도구 기대 임베딩 + 융합층 활성 토큰 입력) self-check: PYTHONPATH=. python tests/test_model_v8.py
-1) 롤아웃 == 학습(forward_sequences), 2) 폭이 다른 field_vec 호환 (v8은 옛 짧은 데이터를 0으로 채움),
+1) 롤아웃 == 학습(forward_sequences), 2) 폭이 다른 field_vec은 에러 (옛 데이터를 조용히 0으로 채우지 않음),
 3) 효과 열과 새 규칙 입력(특성/스카프 확률)이 출력에 영향, 4) my_pos=False 순열 대칭이 부분 마스크에서도 정확히 성립 (v6는 교체 비트 순서 통로로 깨졌음),
 5) 세트 추정 특성/도구 확률의 형태와 공개 값의 원핫, 6) 체크포인트 왕복,
 7) 기대 임베딩: 상대 쪽 숨겨진 값만 q @ 표로 바뀌고 공개/내 쪽/빈 칸은 원래 임베딩 그대로, 숨겨진 값은 세트 추정 분포에 따라 출력이 달라짐, 8) 융합층이 활성 토큰 2개를 받음"""
@@ -21,7 +21,7 @@ torch.manual_seed(0)
 gen = torch.Generator().manual_seed(0)
 small = {"d_model": 64, "n_layers": 2, "n_heads": 4, "history_dim": 64, "latent_dim": 64, "my_pos": False}
 model = build_model({"model": "v8", **small}).eval()
-assert type(model).__name__ == "EntityPokemonNetV8"
+assert type(model).__name__ == "EntityPokemonNet"
 lengths = [5, 3]
 obs = [random_obs(L, gen) for L in lengths]
 masks = []
@@ -44,11 +44,14 @@ with torch.no_grad():
     base = fs(model)
     assert torch.isfinite(base[mask]).all()
     assert torch.allclose(base, torch.stack(step), atol=1e-4)
-    # 2) 폭 호환
+    # 2) 폭이 다르면 에러
     old_w = EFFECT_START
     zero_eff = flat[:6] + [torch.cat([flat[6][:, :old_w], torch.zeros(len(mask), FIELD_DIM - old_w)], 1)]
-    short = flat[:6] + [flat[6][:, :old_w]]
-    assert torch.allclose(fs(model, short), fs(model, zero_eff), atol=1e-5)
+    try:
+        fs(model, flat[:6] + [flat[6][:, :old_w]])
+        raise AssertionError("좁은 field_vec이 에러 없이 통과함")
+    except ValueError:
+        pass
     # 3) 새 입력이 출력에 닿음: 효과 열, 내 활성 특성(정밀기술/장난꾸러기 등), 순풍/날씨 플래그(스피드 규칙)
     assert not torch.allclose(fs(model), fs(model, zero_eff)), "효과 열이 출력에 안 닿음"
     ab = V["ability"]
@@ -120,7 +123,7 @@ with tempfile.TemporaryDirectory() as td:
     path = os.path.join(td, "m.pt")
     save_ckpt(model, path)
     m2 = model_from_ckpt(path).eval()
-    assert type(m2).__name__ == "EntityPokemonNetV8" and m2.cfg == model.cfg
+    assert type(m2).__name__ == "EntityPokemonNet" and m2.cfg == model.cfg
     with torch.no_grad():
         assert torch.allclose(fs(m2), base, atol=1e-5)
 print("model v8 OK")
