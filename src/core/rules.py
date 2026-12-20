@@ -3,17 +3,10 @@
 import math
 
 
-# ===== effectiveness: 타입 상성 계산 (장판/특성/도구로 바뀌는 무효·반감 포함): 인코더, 브리지, 플레이어, 전황 평가가 같은 계산을 씀. =====
+# ===== effectiveness: 타입 상성 계산 (장판/특성/도구로 바뀌는 무효·반감 포함): 인코더, 플레이어, 전황 평가가 같은 계산을 씀. =====
 #
-# 원본: Radical Cobblemon Trainers API 0.15.2-beta (서버 jar와 같은 버전)
-#       com/gitlab/srcmc/rctapi/api/ai/utils/TypeChart.java, PokeMath.java
-#       Copyright (c) 2026, HDainester. Mod Community License (MCOML).
-#       PokeMath은 davo899의 CobblemonTrainers Gen5 AI에서 파생.
-#
-# 변경 사항 (MCOML에 따라 명시):
-# - Cobblemon 배틀 객체 대신 poke-env Battle/Pokemon 객체를 읽음.
-# - 상대 특성은 공개됐거나 후보가 1개일 때만 사용.
-# - 원본의 전투 AI(RCTBattleAI) 이식판은 삭제 (git 이력에 있음, 현행 코드는 타입 상성 계산만 씀).
+# 원본: TypeChart.java, PokeMath.java (Copyright (c) 2026, HDainester. Mod Community License (MCOML)).
+# 변경 사항 (MCOML에 따라 명시): poke-env Battle/Pokemon 객체를 읽도록 이식, 상대 특성은 공개됐거나 후보가 1개일 때만 사용.
 # ---------- poke-env 객체 읽기 ----------
 
 # TypeChart: 방어 타입 -> {공격 타입: 배율}

@@ -623,10 +623,7 @@ def side_ext(side, mon, ev):
 
 
 class BattleTensorEncoder:
-    """
-    poke-env의 Battle 객체 또는 RCT Mod의 JSON 상태를 
-    모델 입력 규격 텐서로 변환하는 전용 엔코더
-    """
+    """poke-env의 Battle 객체를 모델 입력 규격 텐서로 변환하는 엔코더"""
     
     def __init__(self, vocab_path: str = "data/vocab.json", device: str = "cpu"):
         self.vocab_mgr = VocabManager.get_instance(vocab_path)

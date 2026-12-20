@@ -1,4 +1,4 @@
-"""poke-env 플레이어: 22칸 행동 번호 -> poke-env 주문 (브리지도 decode_action을 씀).
+"""poke-env 플레이어: 22칸 행동 번호 -> poke-env 주문.
 LoggingPlayer는 정책을 argmax 또는 확률 샘플링으로 행동으로 바꾸고, 턴마다 합법 행동별 확률과 가치를 turn_logs에 남김
 (tools/arena.py, record_games.py, record_vs_fp.py, team_screen.py가 씀)"""
 from collections import defaultdict

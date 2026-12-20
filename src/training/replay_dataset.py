@@ -105,7 +105,7 @@ def _preview_mon(details, info):
 
 
 def legal_from_request(req, moves, team_species, kind):
-    """Showdown 요청(서버가 알려 준 실제 합법성; 배포 때 poke-env가 available_moves/switches를 만드는 원본) -> 22칸 순수 합법 마스크.
+    """Showdown 요청(서버가 알려 준 실제 합법성; 실전 대전 때 poke-env가 available_moves/switches를 만드는 원본) -> 22칸 순수 합법 마스크.
     moves: 활성 포켓몬 기술 id들(슬롯 순서, 정규화), team_species: 내 팀 종(슬롯 순서). 휴리스틱 가지치기는 없음.
     기술: 요청의 기술 목록에 있고 disabled 아니며 PP가 남은 것(고정 때는 한 개만 남거나 나머지가 disabled), 테라: canTerastallize, 교체: 생존·비활성 포켓몬이고 trapped가 아닐 때"""
     mask = np.zeros(22, dtype=bool)
