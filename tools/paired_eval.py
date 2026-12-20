@@ -15,6 +15,7 @@ sys.path.insert(0, ".")
 sys.path.insert(0, "tools")
 import legal_eval as L
 from regret_eval import boot_ci, regrets
+from src.core.tensor_encoder import load_vocab
 from src.core.matchup import IMMUNE_ABILITIES, INTIM_RESULT, RAIN, SUN, TAILWIND_MY, TAILWIND_OPP, TRICK_ROOM, WEATHER_SPEED
 from src.core.model import model_from_ckpt
 
@@ -39,7 +40,7 @@ def main():
     ap.add_argument("--b", required=True)
     ap.add_argument("--sets", default="data/enc2/eval/d7_ho.npz,data/enc2/eval/d6_ho.npz,data/enc2/eval/dg5.npz")
     args = ap.parse_args()
-    V = json.load(open("data/vocab.json"))
+    V = load_vocab()
     ab, st, it = V["ability"], V["status"], V["item"]
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     sets, qs, vs = [], [], []

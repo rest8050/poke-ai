@@ -8,18 +8,18 @@ import os
 import numpy as np
 
 from src.core.matchup import SPE_BUCKETS, Matchup
-from src.core.tensor_encoder import EFFECT_DIM, EFFECT_START, FIELD_DIM, MOVE_EFFECT_DIM, MOVE_NUM_DIM, NUM_DIM, extract_move_features, move_effect_features, _move_obj
+from src.core.tensor_encoder import EFFECT_DIM, EFFECT_START, FIELD_DIM, MOVE_EFFECT_DIM, MOVE_NUM_DIM, NUM_DIM, extract_move_features, load_vocab, move_effect_features, _move_obj
 
 
 def load_vocab_sizes(vocab_path: str = "data/vocab.json"):
-    v = json.load(open(vocab_path, encoding="utf-8"))
+    v = load_vocab(vocab_path)
     return {"num_moves": len(v["move"]) + 50, "num_items": len(v["item"]) + 50, "num_abilities": len(v["ability"]) + 50,
             "num_types": len(v["type"]) + 10, "num_statuses": len(v["status"]) + 8}
 
 
 def unk_ids(vocab_path: str = "data/vocab.json"):
     """기술/도구/특성의 <unk> id. 숨김 값 id = unk+1, 둘 다 숨김 정보 정답으로 쓰지 않음"""
-    v = json.load(open(vocab_path, encoding="utf-8"))
+    v = load_vocab(vocab_path)
     return {k: v[k]["<unk>"] for k in ("move", "item", "ability")}
 
 
@@ -104,7 +104,7 @@ class PokemonEmbeddingLayer(nn.Module):
 def build_move_table(vocab_path="data/vocab.json"):
     """기술 ID -> 수치 특징 행 [V, MOVE_NUM_DIM] (인코더가 공개된 기술에 넣는 것과 같은 값: 위력/명중/PP/우선도/분류/부가효과/타입 + 효과 벡터).
     ponytail: 엔진 데이터(poke_env)에서 한 번 계산(0.1초)해서 버퍼로 둠. 상대 의존 값(상성 배율, 선공 우열)은 0"""
-    v = json.load(open(vocab_path, encoding="utf-8"))["move"]
+    v = load_vocab(vocab_path)["move"]
     tab = torch.zeros(v["<unk>"] + 2, MOVE_NUM_DIM)
     for name, i in v.items():
         if name.startswith("<"):
@@ -128,7 +128,7 @@ class SetBelief(nn.Module):
 
     def __init__(self, vocab_path="data/vocab.json", species_dim=32, hidden=256, species_dropout=0.3):
         super().__init__()
-        vv = json.load(open(vocab_path, encoding="utf-8"))
+        vv = load_vocab(vocab_path)
         self.unk_species = vv["species"]["<unk>"]
         self.unk_move = vv["move"]["<unk>"]
         self.species_dropout = species_dropout

@@ -15,12 +15,12 @@ from collections import Counter, defaultdict
 import numpy as np
 
 sys.path.insert(0, ".")
-from src.core.tensor_encoder import BASE_NUM, EXT_START, NAME_INDEX, SIDE_EXT
+from src.core.tensor_encoder import BASE_NUM, EXT_START, NAME_INDEX, SIDE_EXT, load_vocab
 from src.core.events import SLOT_DIM
 from src.training.build_fp_dataset import _states, load_jsonl
 from src.core.events import to_id
 
-V = json.load(open("data/vocab.json", encoding="utf-8"))
+V = load_vocab()
 INV_MOVE = {i: k for k, i in V["move"].items()}
 INV_ITEM = {i: k for k, i in V["item"].items()}
 INV_ABIL = {i: k for k, i in V["ability"].items()}

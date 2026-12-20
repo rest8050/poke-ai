@@ -10,6 +10,7 @@ import collections, json, os, re, subprocess, sys, tempfile
 import numpy as np
 sys.path.insert(0, ".")
 from sklearn.feature_extraction.text import CountVectorizer
+from src.core.tensor_encoder import load_vocab
 from src.core.events import to_id
 from src.core.model import load_vocab_sizes
 
@@ -32,7 +33,7 @@ def pool_counts():
 def main(out="data/entity_features.npz"):
     tmp = os.path.join(tempfile.gettempdir(), "entities.json")
     subprocess.run(["node", "tools/dump_entities.js", tmp], check=True)
-    ents, vocab, sizes = json.load(open(tmp, encoding="utf-8")), json.load(open("data/vocab.json", encoding="utf-8")), load_vocab_sizes()
+    ents, vocab, sizes = json.load(open(tmp, encoding="utf-8")), load_vocab(), load_vocab_sizes()
     counts, save = pool_counts(), {}
     for kind, size_key in KINDS.items():
         E, n = ents[kind], sizes[size_key]

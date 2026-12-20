@@ -13,13 +13,14 @@ import numpy as np
 import torch
 
 sys.path.insert(0, ".")
+from src.core.tensor_encoder import load_vocab
 from src.core.matchup import Matchup
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--set", default="data/enc2/eval/d7_ho.npz")
 a = ap.parse_args()
 N, K = 400, 8      # 뽑을 상태 수, 상태당 (공격, 기술, 방어) 쌍 수
-V = json.load(open("data/vocab.json", encoding="utf-8"))
+V = load_vocab()
 INV = {k: {i: n for n, i in V[k].items()} for k in ("species", "move", "item", "ability", "status", "type")}
 d = np.load(a.set)
 rng = np.random.RandomState(0)

@@ -12,9 +12,9 @@ from tests.fakes import random_obs
 
 from src.core.model import build_model, model_from_ckpt, save_ckpt
 from src.core.model import G_DIM
-from src.core.tensor_encoder import EFFECT_START, FIELD_DIM
+from src.core.tensor_encoder import EFFECT_START, FIELD_DIM, load_vocab
 
-V = json.load(open("data/vocab.json"))
+V = load_vocab()
 
 
 torch.manual_seed(0)
@@ -81,7 +81,7 @@ with torch.no_grad():
     assert (qh[..., 0] == 0).all() and (qh[..., A - 2:] == 0).all(), "특수 칸에 확률이 샘"
     assert torch.equal(q.argmax(-1), opp_cat[..., 1]), "공개된 특성이 원핫이 아님"
     # 숨은 특성 후보 제한: 종이 가질 수 있는 특성만, 등장한 포켓몬은 등장 알림 특성 제외
-    V_, Mx = json.load(open("data/vocab.json", encoding="utf-8")), model.matchup
+    V_, Mx = load_vocab(), model.matchup
     zap, AB_ = V_["species"]["zapdos"], V_["ability"]
     allow = Mx.sp_ab[torch.full((1, 6), zap)]
     qz = model._prob(torch.full((1, 6), A - 1), torch.zeros(1, 6, A), allow)

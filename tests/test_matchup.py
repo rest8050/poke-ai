@@ -7,9 +7,9 @@ import torch
 import torch.nn.functional as F
 
 from src.core.matchup import Matchup
-from src.core.tensor_encoder import FIELD_DIM, NUM_DIM
+from src.core.tensor_encoder import FIELD_DIM, NUM_DIM, load_vocab
 
-V = json.load(open("data/vocab.json"))
+V = load_vocab()
 TY, AB, IT, ST = V["type"], V["ability"], V["item"], V["status"]
 CATEGORY = {"phys": 0.33, "spec": 0.67, "status": 1.0}
 M = Matchup()

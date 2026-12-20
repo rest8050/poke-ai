@@ -3,6 +3,7 @@
 import torch
 
 from src.core.model import build_model
+from src.core.tensor_encoder import load_vocab
 from src.training.hidden_labels import hidden_loss, unk_ids
 
 U = unk_ids()                                         # <unk> id: move 967, item 588, ability 317 (숨김 id = unk+1)
@@ -46,7 +47,7 @@ assert st3["move_n"] == 3 and st3["item_n"] == 2 and st3["ability_n"] == 2 and s
 assert st2["move_n"] < 3          # 마지막 턴에 그 종이 아예 없으면 여전히 건너뜀
 # 슬롯 순서가 바뀌어도 종(폼은 접두사)으로 맞춤: 결정 0에서 슬롯 2에 프리뷰로만 보이던 urshifu가 마지막 턴에는 슬롯 1에 urshifurapidstrike로 기술 400 공개
 import json
-SP = json.load(open("data/vocab.json", encoding="utf-8"))["species"]
+SP = load_vocab()["species"]
 c3 = torch.zeros(2, 6, 11, dtype=torch.long)
 c3[:, :, 5:9] = HM
 c3[0, 0, 10], c3[0, 2, 10] = 7, SP["urshifu"]

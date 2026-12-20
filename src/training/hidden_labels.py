@@ -4,7 +4,6 @@
 정답은 슬롯 번호가 아니라 종으로 맞춤: 인코더는 상대 슬롯을 '본 순서 + 프리뷰로만 본 것'으로 채워서 새로 등장할 때마다 위치가 바뀜.
 같은 종이 없으면 폼 이름의 접두사로 맞춤(프리뷰 'urshifu' -> 실제 'urshifurapidstrike'), 마지막 턴에 그 종이 없으면 건너뜀.
 필요 입력: b["opp_team_cat"] [N,6,11](0 도구, 1 특성, 5~8 기술, 10 종), b["seq_index"] [N] (결정이 배틀 순서대로 이어 붙어 있음)"""
-import json
 
 import numpy as np
 import torch
@@ -12,6 +11,7 @@ import torch.nn.functional as F
 
 from src.core.matchup import speed_bucket_ratio
 from src.core.model import STAT_SCALE, unk_ids
+from src.core.tensor_encoder import load_vocab
 
 
 _FORM_REL = {}
@@ -20,7 +20,7 @@ _FORM_REL = {}
 def _form_rel(device, path="data/vocab.json"):
     """종 어휘 [V,V] bool: 같은 종이거나 한쪽 이름이 다른 쪽의 접두사 (폼 차이: urshifu ~ urshifurapidstrike). 장치별로 한 번만 만듦"""
     if device not in _FORM_REL:
-        allsp = json.load(open(path, encoding="utf-8"))["species"]
+        allsp = load_vocab(path)["species"]
         sp = {n: i for n, i in allsp.items() if n and not n.startswith("<")}       # 특수 칸(<unk> 등)은 자기 자신과만 같음
         V = max(allsp.values()) + 1
         rel = torch.eye(V, dtype=torch.bool)

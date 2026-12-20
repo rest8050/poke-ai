@@ -61,23 +61,26 @@ def _norm_id(x: Any) -> str:
     return to_id(extract_enum_str(x))
 
 
+def load_vocab(path: str = "data/vocab.json") -> dict:
+    """어휘 사전 {종류: {이름: id}}. 경로별로 한 번만 읽고 모두가 같은 dict를 공유하므로 읽기 전용으로 쓸 것. 파일이 없으면 바로 에러"""
+    return _read_vocab(os.path.abspath(path))      # lru_cache는 f()와 f(기본값)을 다른 키로 봄 -> 경로를 정규화해서 넘김
+
+
+@lru_cache
+def _read_vocab(path: str) -> dict:
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
 class VocabManager:
     """
-    결정론적 vocab.json 기반 문자열 -> 고유 ID 변환 매니저
+    vocab.json 기반 문자열 -> 고유 ID 변환
     - 0: 빈 슬롯 (Strict Padding)
     - <unk>: 사전에 등록되지 않은 처음 본 개체 (novel)
     - <unk>+1: 아직 안 드러난 값 (hidden) — 도구/특성/기술에만 사용
     """
-    _instance = None
-
     def __init__(self, vocab_path: str = "data/vocab.json"):
-        self.vocab = {}
-        if os.path.exists(vocab_path):
-            try:
-                with open(vocab_path, "r", encoding="utf-8") as f:
-                    self.vocab = json.load(f)
-            except Exception as e:
-                print(f"⚠️ vocab.json 로드 실패: {e}")
+        self.vocab = load_vocab(vocab_path)
 
     def unk_id(self, kind: str) -> int:
         kd = self.vocab.get(kind, {})
@@ -86,12 +89,6 @@ class VocabManager:
     def slot_id(self, kind: str, name: Any, hidden: bool = False) -> int:
         """도구/특성/기술 ID. 0 = 빈 자리, <unk> = 어휘에 없는 처음 본 개체, unk+1 = 아직 안 드러난 값(hidden)"""
         return self.unk_id(kind) + 1 if hidden else self.get_id(kind, name)
-
-    @classmethod
-    def get_instance(cls, vocab_path: str = "data/vocab.json"):
-        if cls._instance is None:
-            cls._instance = VocabManager(vocab_path)
-        return cls._instance
 
     def get_id(self, kind: str, name: Any) -> int:
         """
@@ -626,7 +623,7 @@ class BattleTensorEncoder:
     """poke-env의 Battle 객체를 모델 입력 규격 텐서로 변환하는 엔코더"""
     
     def __init__(self, vocab_path: str = "data/vocab.json", device: str = "cpu"):
-        self.vocab_mgr = VocabManager.get_instance(vocab_path)
+        self.vocab_mgr = VocabManager(vocab_path)
         self.device = device
 
     def encode_battle(self, battle: Any) -> Tuple[torch.Tensor, ...]:

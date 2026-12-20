@@ -28,7 +28,7 @@ import torch
 import torch.nn as nn
 
 from src.core.rules import IMMUNE_ABILITIES
-from src.core.tensor_encoder import EXT_START, NAME_INDEX, SIDE_EXT
+from src.core.tensor_encoder import EXT_START, NAME_INDEX, SIDE_EXT, load_vocab
 
 WEATHER_OFF, TERRAIN_OFF = (0, 2, 4, 6), (12, 14, 16, 18)      # field_vec: 쾌청/비/모래/눈, 일렉트릭/그래스/사이코/미스트 (내 쪽 장판 시작 20, 상대 32: 리플렉터/빛의장막/오로라베일 각 +0/+2/+4)
 TYPE_N = 21   # 0 없음, 1~18 타입, 19 stellar, 20 <unk> (vocab과 동일) — 0/19/20은 항상 등배
@@ -77,7 +77,7 @@ def speed_bucket_ratio(base):
 class Matchup(nn.Module):
     def __init__(self, vocab_path: str = "data/vocab.json", chart_path: str = "data/type_chart.json", tables_path: str = "data/matchup_tables.json"):
         super().__init__()
-        vocab = json.load(open(vocab_path, encoding="utf-8"))
+        vocab = load_vocab(vocab_path)
         tid, ab, it = vocab["type"], vocab["ability"], vocab["item"]
         chart = torch.ones(TYPE_N, TYPE_N)
         for att, row in json.load(open(chart_path, encoding="utf-8")).items():

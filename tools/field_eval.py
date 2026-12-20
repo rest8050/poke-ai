@@ -12,9 +12,10 @@ import torch
 sys.path.insert(0, ".")
 sys.path.insert(0, "tools")
 import legal_eval as L
+from src.core.tensor_encoder import load_vocab
 from src.core.model import model_from_ckpt
 
-V = json.load(open("data/vocab.json"))
+V = load_vocab()
 ITEMS = lambda *names: [V["item"][n] for n in names]
 CHOICE = ITEMS("choiceband", "choicespecs", "choicescarf")
 BOOST = ITEMS("lifeorb", "assaultvest", "eviolite")

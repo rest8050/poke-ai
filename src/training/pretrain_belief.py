@@ -205,7 +205,7 @@ def evaluate(model, A, hid, unk_move, gen, n_batches=20, batch=4096, calib=False
 
 def main():
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    vm = VocabManager.get_instance("data/vocab.json")
+    vm = VocabManager()
     dex = GenData.from_gen(9).pokedex
     unk_move = vm.unk_id("move")
     t0 = time.time()

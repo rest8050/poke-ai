@@ -10,7 +10,6 @@ Showdown 리플레이 원문 → (실전과 같은 인코더 입력, 사람 행�
 
 ponytail 근사: 유턴/볼트체인지 뒤 교체 대상, 조로아크 환영, 끝까지 안 드러난 내 도구/테라 타입은 미반영.
 """
-import json
 import logging
 from collections import Counter, defaultdict
 
@@ -20,7 +19,7 @@ from poke_env.data import GenData
 from poke_env.stats import compute_raw_stats
 
 from src.core.rules import potential
-from src.core.tensor_encoder import BattleTensorEncoder
+from src.core.tensor_encoder import BattleTensorEncoder, load_vocab
 from src.core.events import to_id
 
 OBS_KEYS = ["my_team_cat", "my_team_num", "my_move_num", "opp_team_cat", "opp_team_num", "opp_move_num", "field_vec"]
@@ -28,7 +27,7 @@ _LOGGER = logging.getLogger("replay_dataset")
 _LOGGER.setLevel(logging.CRITICAL)
 logging.getLogger("poke-env").setLevel(logging.ERROR)  # 리플레이의 모르는 효과(Gooey 등) 경고 숨김
 _ENCODER = None
-MOVE_ID = json.load(open("data/vocab.json"))["move"]
+MOVE_ID = load_vocab()["move"]
 
 
 def _key(ident):
