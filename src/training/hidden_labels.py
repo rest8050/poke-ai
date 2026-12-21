@@ -11,7 +11,7 @@ import torch.nn.functional as F
 
 from src.core.matchup import speed_bucket_ratio
 from src.core.model import STAT_SCALE
-from src.core.tensor_encoder import CAT_MOVES, CAT_SPECIES, load_vocab, unk_id
+from src.core.tensor_encoder import CAT_DIM, CAT_MOVES, CAT_SPECIES, NUM_BASE_STATS, load_vocab, unk_id
 
 
 _FORM_REL = {}
@@ -47,6 +47,9 @@ def align_last(cat, last):
     return last.gather(1, j[..., None].expand(-1, -1, last.size(-1))), match.any(-1)
 
 
+TRUE_SET_STATS = slice(CAT_DIM, CAT_DIM + 6)      # true_sets 표의 열: 앞 CAT_DIM칸은 my_team_cat과 같은 배치, 그 뒤 실제 능력치 hp..spe
+
+
 def true_sets(data, offsets):
     """시퀀스마다 상대 팀의 실제 세트 -> ([G,6,17] int16 (종 순서로 정렬), 찾았는가 [G] bool). 열 0~10 = 같은 판의 반대편 시퀀스 첫 결정의 my_team_cat, 11~16 = 실제 능력치 hp..spe.
     반대편 후보 = 내 팀/상대 팀 종 6마리가 서로 뒤바뀌고 승패가 반대인 시퀀스 (상대 종은 마지막 결정 기준) 중, 내가 본 상대의 공개 기술이 전부 그 팀 기술에 들어 있는 것.
@@ -54,10 +57,10 @@ def true_sets(data, offsets):
     ponytail: 못 찾는 경우(프리뷰 이름만 남은 폼 'urshifu', 세트에 없는 기술이 드러남(흉내/발버둥), 로드한 데이터에 반대편이 없음)는 예전 라벨(배틀에서 드러난 것)로 남음"""
     first, last = np.asarray(offsets[:-1]), np.asarray(offsets[1:]) - 1
     my = np.concatenate([np.asarray(data["my_team_cat"][first]).astype(np.int16),
-                         np.round(np.asarray(data["my_team_num"][first][..., 11:17], dtype=np.float32) * 255).astype(np.int16)], -1)
-    my = np.take_along_axis(my, np.argsort(my[..., 10], 1)[..., None], 1)          # 종 순서로 정렬
+                         np.round(np.asarray(data["my_team_num"][first][..., NUM_BASE_STATS], dtype=np.float32) * 255).astype(np.int16)], -1)
+    my = np.take_along_axis(my, np.argsort(my[..., CAT_SPECIES], 1)[..., None], 1)          # 종 순서로 정렬
     opp = np.asarray(data["opp_team_cat"][last]).astype(np.int16)
-    opp = np.take_along_axis(opp, np.argsort(opp[..., 10], 1)[..., None], 1)
+    opp = np.take_along_axis(opp, np.argsort(opp[..., CAT_SPECIES], 1)[..., None], 1)
     win = np.sign(np.asarray(data["outcome"])).astype(int)
     unk = unk_id("move")
     by = {}
@@ -111,8 +114,8 @@ def hidden_loss(logits: dict, b: dict):
             total = total + (-(lpk.gather(2, f.clamp(0, lpk.size(-1) - 1)[..., None])[..., 0]) * ok).sum() / m
             stats[f"{key}_acc"] = ((lpk.argmax(-1) == f) & ok).sum().item() / m.item()
         stats[f"{key}_n"] = int(m)
-    if "stat" in logits and last.size(-1) > 11:                                    # 능력치 배율: 실제 능력치 / 표준 가정(252노력치, 무보정)의 로그 (pretrain_belief.stat_logratio와 같은 척도)
-        real, base = last[..., 11:17].float(), b["opp_team_num"][..., 11:17].float() * 255
+    if "stat" in logits and last.size(-1) > CAT_DIM:                                    # 능력치 배율: 실제 능력치 / 표준 가정(252노력치, 무보정)의 로그 (pretrain_belief.stat_logratio와 같은 척도)
+        real, base = last[..., TRUE_SET_STATS].float(), b["opp_team_num"][..., NUM_BASE_STATS].float() * 255
         ratio = real / torch.cat([2 * base[..., :1] + 204, 2 * base[..., 1:] + 99], -1)
         ok = same[..., None] & (ratio > 0.4) & (ratio < 1.2)                       # 범위 밖 = 폼이 달라 종족값이 안 맞음/인코더가 미리 곱한 부스트에너지 -> 그 능력치만 뺌
         if ok.any():

@@ -91,10 +91,11 @@ STAT_SCALE = 0.1      # stat 출력 1 = 능력치 약 10% 차이 (성격 +-10%, 
 
 
 class SetBelief(nn.Module):
-    """자기 완결형 상대 세트 추정 모듈: 트렁크/공유 임베딩에 의존하지 않고 자기만의 임베딩으로 입력 텐서(ID, 종족값)를 직접 읽음 → 따로 사전학습/저장/고정 가능.
-    입력: opp_cat [B,6,11] (0 도구, 1 특성, 2~3 타입, 5~8 공개 기술, 9 테라 타입, 10 종), opp_num [B,6,NUM_DIM] (11~17 종족값/몸무게, 나머지는 배틀 상황 증거: 선택 입력)
-    출력: {"move","item","ability"} 로짓 [B,6,V] (숨은 기술/도구/특성 분포), "stat" [B,6,6] (노력치/성격이 정하는 능력치 배율 exp(STAT_SCALE x stat), 순서 hp/atk/def/spa/spd/spe,
-    기준은 매치업의 표준 가정 = 252노력치/무보정). 팀 데이터로 사전학습하면 배틀 상황 입력(ctx)은 기본값이라 미세조정에서 처음 배움. stat은 팀 데이터에만 정답이 있어 배틀 학습에서는 손실이 없음"""
+    """상대 포켓몬의 숨은 세트(기술/도구/특성/능력치)를 추정. 자기만의 임베딩을 써서 본체와 따로 사전학습/저장/고정할 수 있음.
+    입력: opp_cat [B,6,CAT_DIM], opp_num [B,6,NUM_DIM]
+    출력: "move"/"item"/"ability" 로짓 [B,6,V], "spe" 스피드 구간 로짓 [B,6,SPE_BUCKETS],
+          "stat" [B,6,6]: 능력치 배율 = exp(STAT_SCALE x stat), 순서 hp/atk/def/spa/spd/spe, 기준은 252노력치/무보정
+    팀 데이터 사전학습은 배틀 상황 수치를 배우지 못하고(항상 기본값), stat의 정답은 실제 세트를 아는 데이터에만 있음"""
 
     def __init__(self, vocab_path="data/vocab.json", species_dim=32, hidden=256, species_dropout=0.3):
         super().__init__()
@@ -106,11 +107,13 @@ class SetBelief(nn.Module):
         self.cfg = dict(species_dim=species_dim, hidden=hidden, species_dropout=species_dropout)
         self.species_emb = nn.Embedding(max(vocab["species"].values()) + 3, species_dim)
         nn.init.normal_(self.species_emb.weight, std=0.1)
-        self.stat_proj = nn.Sequential(nn.Linear(7, stat_dim), nn.GELU())
+        self.stat_proj = nn.Sequential( nn.Linear(7, stat_dim),
+                                        nn.GELU())
         self.type_emb = nn.Embedding(vocab["type"]["<unk>"] + 2, type_dim)
         self.item_emb = nn.Embedding(vocab["item"]["<unk>"] + 2, item_dim)
         self.ability_emb = nn.Embedding(vocab["ability"]["<unk>"] + 2, ability_dim)
         self.move_emb = nn.Embedding(vocab["move"]["<unk>"] + 2, move_dim)
+        
         self.num_dim = NUM_DIM                                       # 입력 수치 폭 (사전학습 체크포인트 이름 belief_<폭>.pt)
         context_dim = NUM_BATTLE_DIM                                 # 배틀 상황 수치 (종에서 정해지는 열은 stat_proj로)
         # forward의 torch.cat 순서와 같음: 종, 종족값, 타입 3개(1·2·테라), 도구, 특성, 공개 기술 합, 공개 기술 수, 배틀 상황
@@ -123,21 +126,33 @@ class SetBelief(nn.Module):
         self.spe = nn.Linear(hidden, SPE_BUCKETS)                    # 스피드 세트 구간 로짓 (matchup.speed_bucket_ratio 순서). 정답은 배틀 데이터의 상대 실제 스피드 (hidden_labels)
         self.register_buffer("spe_on", torch.zeros(()))              # 1 = spe 헤드를 학습함 (학습기가 켬). 0인 옛 체크포인트는 예전처럼 stat의 스피드 배율 하나로 계산
 
-    def forward(self, opp_cat, opp_num):
-        ids = opp_cat.long()
-        species_ids = ids[..., 10].clamp(0, self.species_emb.num_embeddings - 1)
+    def forward(self, opp_cat: torch.Tensor, opp_num: torch.Tensor) -> dict[str, torch.Tensor]:
+        """B = 배치 크기(한 번에 계산하는 결정 수), 6 = 상대 포켓몬 6마리.
+        opp_cat [B,6,CAT_DIM]: 종/도구/기술 등의 vocab 번호, opp_num [B,6,NUM_DIM]: HP/랭크/종족값 등의 수치"""
+        species_ids = opp_cat[..., CAT_SPECIES]                             # [B,6]
+        item_ids = opp_cat[..., CAT_ITEM]                                   # [B,6]
+        ability_ids = opp_cat[..., CAT_ABILITY]                             # [B,6]
+        move_ids = opp_cat[..., CAT_MOVES]                                  # [B,6,4]
+        type_ids = opp_cat[..., [CAT_TYPE1, CAT_TYPE2, CAT_TERA_TYPE]]      # [B,6,3]
+
         if self.training and self.species_dropout > 0:          # 처음 보는 종도 공개 정보/종족값만으로 예측하도록 종을 가림
             hide = torch.rand(species_ids.shape, device=species_ids.device) < self.species_dropout
             species_ids = torch.where(hide, torch.full_like(species_ids, self.unk_species), species_ids)
-        move_ids = ids[..., 5:9]
-        revealed = (move_ids >= 1) & (move_ids < self.unk_move)  # 공개된 기술 (0 빈칸, unk/숨김 제외)
-        revealed_moves = (self.move_emb(move_ids.clamp(0, self.move_emb.num_embeddings - 1)) * revealed[..., None]).sum(2)
-        types = torch.cat([self.type_emb(ids[..., column].clamp(0, self.type_emb.num_embeddings - 1)) for column in (2, 3, 9)], -1)
-        features = torch.cat([self.species_emb(species_ids), self.stat_proj(opp_num[..., NUM_SPECIES_COLUMNS]), types,
-                              self.item_emb(ids[..., 0].clamp(0, self.item_emb.num_embeddings - 1)),
-                              self.ability_emb(ids[..., 1].clamp(0, self.ability_emb.num_embeddings - 1)),
-                              revealed_moves, revealed.sum(-1, keepdim=True).float() / 4.0, opp_num[..., :NUM_SPECIES_COLUMNS.start], opp_num[..., NUM_SPECIES_COLUMNS.stop:self.num_dim]], -1)
-        hidden_state = self.net(features)
+
+        revealed = (move_ids >= 1) & (move_ids < self.unk_move)             # [B,6,4] 공개된 기술 (0 빈칸, unk/숨김 제외)
+        revealed_moves = (self.move_emb(move_ids) * revealed[..., None]).sum(2)      # [B,6,48] 공개된 기술 임베딩의 합
+        revealed_count = revealed.sum(-1, keepdim=True).float() / 4.0       # [B,6,1]
+
+        features = torch.cat([self.species_emb(species_ids),
+                              self.stat_proj(opp_num[..., NUM_SPECIES_COLUMNS]),
+                              self.type_emb(type_ids).flatten(-2),          # 타입 3개를 이어 붙임 [B,6,3,16] -> [B,6,48]
+                              self.item_emb(item_ids),
+                              self.ability_emb(ability_ids),
+                              revealed_moves,
+                              revealed_count,
+                              opp_num[..., :NUM_SPECIES_COLUMNS.start],     # 배틀 상황 수치 (종에서 정해지는 열의 앞과 뒤)
+                              opp_num[..., NUM_SPECIES_COLUMNS.stop:]], -1)
+        hidden_state = self.net(features)                                   # [B,6,hidden]
         return {"move": self.move(hidden_state), "item": self.item(hidden_state), "ability": self.ability(hidden_state),
                 "stat": self.stat(hidden_state), "spe": self.spe(hidden_state)}
 

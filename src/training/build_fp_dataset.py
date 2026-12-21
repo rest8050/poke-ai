@@ -36,7 +36,7 @@ import numpy as np
 from poke_env.battle import Battle
 
 import src.core.events as events
-from src.core.tensor_encoder import ENC_VERSION
+from src.core.tensor_encoder import ENC_VERSION, NUM_BASE_STATS
 from src.core.events import to_id
 from src.training.replay_dataset import MOVE_ID, OBS_KEYS, _LOGGER, _capture, _opp_actions, _preview_mon, legal_from_request
 
@@ -285,7 +285,7 @@ def build(decisions, workers=1):
     else:
         all_states = [_replay_counted(j[2]) for j in jobs]
     # 각 시점의 첫 턴 내 팀 [6,17] = my_team_cat 11칸 + 실제 능력치 hp..spe -> 반대편 시점의 '상대 실제 세트' (hidden_labels.true_sets와 같은 형식)
-    own = {j[4]: np.concatenate([st[0][0]["obs"][0], np.round(st[0][0]["obs"][1][:, 11:17] * 255)], -1).astype(np.int16) for j, (st, _) in zip(jobs, all_states) if st}
+    own = {j[4]: np.concatenate([st[0][0]["obs"][0], np.round(st[0][0]["obs"][1][:, NUM_BASE_STATS] * 255)], -1).astype(np.int16) for j, (st, _) in zip(jobs, all_states) if st}
     game = {t: i for i, t in enumerate(dict.fromkeys(k[1] for k in by_tag))}
     for (d, user, _, opp_map, bkey), (states, n_err) in zip(jobs, all_states):      # bkey = (파일, 태그)
         if states is None:
