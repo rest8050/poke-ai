@@ -50,8 +50,14 @@ npz의 `pos`는 그 결정이 배틀의 몇 번째 결정 지점인지이고, �
 ## 5. 평가
 
 ```bash
-# 모델끼리 승률 비교 (SPRT): python tools/arena.py <새모델> <기준모델>  (README 본문 '평가 체계' 참고)
+# 모델끼리 승률 비교 (SPRT): python tools/arena.py <새모델> <기준모델>  (아래 설명 참고)
 ```
+
+- `python tools/arena.py <후보> <기준> [--cap 10000]`: 세 팀 풀을 고르게 섞어 대전하고 판마다 장부에 기록합니다. 종료 코드 0=낫다, 1=나쁘다, 2=차이 없음, 3=상한 도달.
+- `python tools/sprt.py <a> <b>`: 장부에 쌓인 결과로 현재 판정을 봅니다.
+- `python tools/bt_report.py`: 장부 전체의 Elo 레이팅과 95% 구간.
+
+기본 관문은 3%p(평균 약 2,400판)입니다. 통과한 후보는 2%p(평균 약 5,000판)로 새 판에서 한 번 더 확인한 뒤 기준 모델로 올립니다.
 
 평가는 항상 holdout(A)/rare(B)/randomset(C) 풀에만. 학습 풀(train_a*, rare_train*, randomset_train3)로 평가하지 말 것.
 
